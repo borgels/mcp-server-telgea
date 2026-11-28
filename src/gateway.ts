@@ -354,7 +354,7 @@ function readOnly(client: TelgeaGatewayClient, tool: string): TelgeaGatewayClien
   const refuse = async () => {
     throw new Error(`Read tool ${tool} attempted a change in Telgea; refused.`);
   };
-  return Object.assign(Object.create(client) as TelgeaGatewayClient, { send: refuse });
+  return Object.assign(Object.create(client) as TelgeaGatewayClient, { send: refuse, remove: refuse });
 }
 
 /** The ids a call is about (hashed in the audit record). */

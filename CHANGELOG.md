@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.6.0
+
+- Gateway: new tool `remove_cost_threshold` (`riskLevel: 'destructive'`, off
+  by default like every change). It reads the cost thresholds first and
+  refuses, sending nothing, when the cap of that usage type and scope
+  (organisation, team or user) is not there or the answer has no list; it
+  then sends `DELETE /v1/cost-thresholds` with the usage type and scope, and
+  reads again: `removed: true` only when the cap is gone, otherwise
+  `removed: "unknown"` with a fixed note.
+- `TelgeaGatewayClient.remove` sends a DELETE with a query; the read-only view
+  refuses it.
+
 ## 0.5.1
 
 - Licensor and copyright holder corrected to Borgels Services ApS in `LICENSE`,

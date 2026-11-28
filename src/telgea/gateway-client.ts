@@ -95,6 +95,11 @@ export class TelgeaGatewayClient {
     return this.request<T>(method, path, undefined, body);
   }
 
+  /** A DELETE that names what it removes in the query (a cost threshold's usage type and scope). */
+  remove<T>(path: string, query: Record<string, GatewayQueryValue>): Promise<T> {
+    return this.request<T>('DELETE', path, query);
+  }
+
   /** The URL of a path under /v1/ on the fixed address. */
   buildUrl(path: string, query?: Record<string, GatewayQueryValue>): string {
     if (!path.startsWith('/v1/')) {
