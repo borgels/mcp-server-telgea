@@ -635,15 +635,23 @@ describe('Telgea gateway: removing a cost threshold', () => {
   }
 
   it('reads the caps, removes that one cap, reads again and says it is gone', async () => {
-    const fetchImpl = thresholds([{ id: 'u', usageType: 'VOICE', userId: USER_ID }], []);
+    const fetchImpl = thresholds([{ id: 'u', usageType: 'VOICE', userId: USER_ID, maxAmount: 200, period: 'MONTHLY', secret: 'x' }], []);
     const result = await gateway(fetchImpl, { policy: { enableWrites: true } }).callTool('remove_cost_threshold', { usageType: 'VOICE', userId: USER_ID });
     expect(result.isError, result.content[0]?.text).toBeUndefined();
-    expect(result.structuredContent).toMatchObject({ removed: true, usageType: 'VOICE', userId: USER_ID });
+    // The removed cap as it was, so it can be set again; the list's currency fills in a cap without its own.
+    expect(result.structuredContent).toEqual({
+      removed: true,
+      usageType: 'VOICE',
+      userId: USER_ID,
+      before: { id: 'u', usageType: 'VOICE', userId: USER_ID, maxAmount: 200, period: 'MONTHLY', currency: 'DKK' },
+    });
     const sent = fetchImpl.mock.calls.map(([url, init]) => `${init?.method ?? 'GET'} ${new URL(String(url)).pathname}${new URL(String(url)).search}`);
     expect(sent).toEqual([
       `GET /v1/cost-thresholds?usageType=VOICE&userId=${USER_ID}`,
+      'GET /v1/cost-thresholds?usageType=VOICE',
       `DELETE /v1/cost-thresholds?usageType=VOICE&userId=${USER_ID}`,
       `GET /v1/cost-thresholds?usageType=VOICE&userId=${USER_ID}`,
+      'GET /v1/cost-thresholds?usageType=VOICE',
     ]);
   });
 
@@ -664,13 +672,24 @@ describe('Telgea gateway: removing a cost threshold', () => {
     }
   });
 
+  it('says which other caps of the usage type disappeared with it', async () => {
+    const org = { id: 'o', usageType: 'VOICE', teamId: null, userId: null, maxAmount: 1000 };
+    const team = { id: 't', usageType: 'VOICE', teamId: TEAM_ID, maxAmount: 500 };
+    const fetchImpl = thresholds([org, team, { id: 'd', usageType: 'DATA', maxAmount: 9 }], []);
+    const result = await gateway(fetchImpl, { policy: { enableWrites: true } }).callTool('remove_cost_threshold', { usageType: 'VOICE' });
+    expect(result.structuredContent).toMatchObject({ removed: true, before: { id: 'o', maxAmount: 1000 }, alsoGone: [{ id: 't', teamId: TEAM_ID, maxAmount: 500 }] });
+    const kept = thresholds([org, team], [team]);
+    const quiet = await gateway(kept, { policy: { enableWrites: true } }).callTool('remove_cost_threshold', { usageType: 'VOICE' });
+    expect(quiet.structuredContent).not.toHaveProperty('alsoGone');
+  });
+
   it('says unknown when the cap is still there after, or the read after fails', async () => {
     const cap = [{ id: 'u', usageType: 'VOICE', userId: USER_ID }];
     for (const after of [cap, undefined]) {
       const fetchImpl = thresholds(cap, after);
       const result = await gateway(fetchImpl, { policy: { enableWrites: true } }).callTool('remove_cost_threshold', { usageType: 'VOICE', userId: USER_ID });
       expect(result.isError).toBeUndefined();
-      expect(result.structuredContent).toMatchObject({ removed: 'unknown' });
+      expect(result.structuredContent).toMatchObject({ removed: 'unknown', before: { id: 'u', usageType: 'VOICE' } });
     }
   });
 

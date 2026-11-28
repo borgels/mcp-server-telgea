@@ -332,7 +332,7 @@ export const FIXED_CORPUS: readonly string[] = [
   "Remove Cost Threshold",
   "Remove Telgea cost threshold",
   "Remove a spend cap, releasing paused usage.",
-  "Remove the monthly spending cap of one kind of usage for the organisation, a team (teamId) or a user (userId); usage it paused is released. Reads the caps first and refuses when that exact cap is not there, and reads again after: removed is true only when the cap is gone, otherwise \"unknown\". A cap is a setting with no history of its own; set it again with set_cost_threshold to undo.",
+  "Remove the monthly spending cap of one kind of usage for the organisation, a team (teamId) or a user (userId); usage it paused is released, and that usage is then not capped. Reads the caps first and refuses when that exact cap is not there, and reads again after: removed is true only when the cap is gone, otherwise \"unknown\". The answer gives the removed cap in before (amount, currency, usage type and scope), so set_cost_threshold can set it again, and lists in alsoGone any other cap of the same usage type that disappeared with it. A cap is a setting with no history of its own.",
   "Rename a team, change its cost code/emoji, or replace its member list.",
   "Replaces the entire member list.",
   "Request body could not be read (connection aborted)",

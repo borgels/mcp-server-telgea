@@ -8,7 +8,12 @@
   (organisation, team or user) is not there or the answer has no list; it
   then sends `DELETE /v1/cost-thresholds` with the usage type and scope, and
   reads again: `removed: true` only when the cap is gone, otherwise
-  `removed: "unknown"` with a fixed note.
+  `removed: "unknown"` with a fixed note. The answer gives the removed cap in
+  `before` (amount, currency, usage type and scope), so it can be set again,
+  and, since it is not documented whether a removal without `teamId` or
+  `userId` reaches only the organisation's cap, every cap of the usage type is
+  read before and after, and any other that disappeared is listed in
+  `alsoGone`.
 - `TelgeaGatewayClient.remove` sends a DELETE with a query; the read-only view
   refuses it.
 
