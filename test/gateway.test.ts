@@ -83,11 +83,14 @@ const PLAN = {
 
 /** A Telgea that answers by path, with SIM data wherever the real one may put it. */
 function telgea() {
+  const calls: Array<[unknown, RequestInit | undefined]> = [];
   return vi.fn<typeof fetch>(async (url, init) => {
+    calls.push([url, init]);
     const path = new URL(String(url)).pathname;
     const method = init?.method ?? 'GET';
     if (path.endsWith('/suspension')) return new Response(null, { status: 204 });
     if (path.endsWith('/data-restriction')) return jsonResponse({ numbers: ['+4511223344'], effectiveAt: '2026-11-20T10:00:00Z' });
+    if (path === '/v1/cost-thresholds' && method === 'DELETE') return new Response(null, { status: 204 });
     if (path === '/v1/cost-thresholds' && method === 'PUT') {
       return jsonResponse({ threshold: { id: 'c', usageType: 'VOICE', maxAmount: 100 }, appliesFromNextMonth: false, releasedNumberCount: 0 });
     }
@@ -104,7 +107,13 @@ function telgea() {
     if (path.endsWith('/members')) {
       return jsonResponse({ poolId: POOL_ID, members: [{ userId: USER_ID, msisdn: '+4511223344', usageBytes: 5, sim: SIM }] });
     }
-    if (path === '/v1/cost-thresholds') return jsonResponse({ thresholds: [{ id: 'c', usageType: 'VOICE' }], currency: 'DKK' });
+    if (path === '/v1/cost-thresholds') {
+      // The user's VOICE cap is there until a DELETE was sent in this stub's life.
+      const removed = calls.some(([, i]) => i?.method === 'DELETE');
+      const user = new URL(String(url)).searchParams.get('userId');
+      const thresholds = [{ id: 'c', usageType: 'VOICE' }, ...(removed || !user ? [] : [{ id: 'u', usageType: 'VOICE', userId: user }])];
+      return jsonResponse({ thresholds, currency: 'DKK' });
+    }
     if (path.includes('/cost-thresholds/')) return jsonResponse({ threshold: null, spend: null, pausedUntil: null });
     if (path === '/v1/rates') return jsonResponse({ market: 'DK', items: [{ country: 'SE', ratePerUnit: 1 }] });
     return jsonResponse({ page: 1, pageSize: 10, itemsCount: 1, items: [{ id: 'x', name: 'Row', sim: SIM, secret: 'no' }] });
@@ -149,6 +158,7 @@ const MINIMAL_INPUT: Record<string, GatewayJsonObject> = {
   set_cost_threshold: { usageType: 'VOICE', userId: USER_ID, maxAmount: 100 },
   set_data_restriction: { numberId: LINE_ID, action: 'restrict' },
   set_line_suspension: { numberId: LINE_ID, action: 'suspend' },
+  remove_cost_threshold: { usageType: 'VOICE', userId: USER_ID },
 };
 /** Inputs that reach the other upstream requests. */
 const MORE_INPUTS: Array<[string, GatewayJsonObject]> = [
@@ -158,7 +168,7 @@ const MORE_INPUTS: Array<[string, GatewayJsonObject]> = [
   ['set_data_restriction', { userId: USER_ID, action: 'restore' }],
   ['set_line_suspension', { numberId: LINE_ID, action: 'restore' }],
 ];
-const WRITES = ['set_cost_threshold', 'set_data_restriction', 'set_line_suspension'];
+const WRITES = ['set_cost_threshold', 'set_data_restriction', 'set_line_suspension', 'remove_cost_threshold'];
 
 describe('Telgea gateway surface', () => {
   it('uses test keys the gateway admits', () => {
@@ -183,6 +193,7 @@ describe('Telgea gateway surface', () => {
       ['list_cost_thresholds', 'read', true, false],
       ['get_user_cost_threshold', 'read', true, false],
       ['set_cost_threshold', 'write', false, false],
+      ['remove_cost_threshold', 'destructive', false, false],
       ['set_data_restriction', 'write', false, false],
       ['set_line_suspension', 'write', false, false],
     ]);
@@ -203,16 +214,16 @@ describe('Telgea gateway surface', () => {
       'update_user',
       'create_team',
       'update_team',
-      'remove_cost_threshold',
       'server_status',
       'find_user_plan',
     ]) {
       expect(names).not.toContain(name);
     }
-    // A DELETE only lifts a restriction or a suspension this gateway can set again.
+    // A DELETE only lifts a restriction or a suspension this gateway can set again, or removes a cost threshold.
     for (const tool of telgeaToolCatalog) {
       for (const operation of tool.upstream.filter(entry => entry.method === 'DELETE')) {
-        expect(operation.path, tool.name).toMatch(/\/(data-restriction|suspension)$/);
+        expect(operation.path, tool.name).toMatch(/\/(data-restriction|suspension|cost-thresholds)$/);
+        if (operation.path === '/v1/cost-thresholds') expect(tool.riskLevel, tool.name).toBe('destructive');
       }
     }
   });
@@ -605,5 +616,86 @@ describe('Telgea gateway tenants and call scopes', () => {
     gateway(telgea());
     const { redactSecrets } = await import('../src/errors.js');
     expect(redactSecrets(`x ${KEY_A} y`)).toBe(`x ${KEY_A} y`);
+  });
+});
+
+describe('Telgea gateway: removing a cost threshold', () => {
+  const answer = (thresholds: unknown) => jsonResponse(thresholds === undefined ? { currency: 'DKK' } : { thresholds, currency: 'DKK' });
+
+  /** A Telgea that answers the cost thresholds with `before` until a DELETE, then with `after`. */
+  function thresholds(before: unknown, after: unknown, deleteStatus = 204) {
+    let deleted = false;
+    return vi.fn<typeof fetch>(async (_url, init) => {
+      if (init?.method === 'DELETE') {
+        deleted = true;
+        return new Response(null, { status: deleteStatus });
+      }
+      return answer(deleted ? after : before);
+    });
+  }
+
+  it('reads the caps, removes that one cap, reads again and says it is gone', async () => {
+    const fetchImpl = thresholds([{ id: 'u', usageType: 'VOICE', userId: USER_ID, maxAmount: 200, period: 'MONTHLY', secret: 'x' }], []);
+    const result = await gateway(fetchImpl, { policy: { enableWrites: true } }).callTool('remove_cost_threshold', { usageType: 'VOICE', userId: USER_ID });
+    expect(result.isError, result.content[0]?.text).toBeUndefined();
+    // The removed cap as it was, so it can be set again; the list's currency fills in a cap without its own.
+    expect(result.structuredContent).toEqual({
+      removed: true,
+      usageType: 'VOICE',
+      userId: USER_ID,
+      before: { id: 'u', usageType: 'VOICE', userId: USER_ID, maxAmount: 200, period: 'MONTHLY', currency: 'DKK' },
+    });
+    const sent = fetchImpl.mock.calls.map(([url, init]) => `${init?.method ?? 'GET'} ${new URL(String(url)).pathname}${new URL(String(url)).search}`);
+    expect(sent).toEqual([
+      `GET /v1/cost-thresholds?usageType=VOICE&userId=${USER_ID}`,
+      'GET /v1/cost-thresholds?usageType=VOICE',
+      `DELETE /v1/cost-thresholds?usageType=VOICE&userId=${USER_ID}`,
+      `GET /v1/cost-thresholds?usageType=VOICE&userId=${USER_ID}`,
+      'GET /v1/cost-thresholds?usageType=VOICE',
+    ]);
+  });
+
+  it('removes the organisation cap only when the organisation has one, not a team or user cap', async () => {
+    const teamOnly = thresholds([{ id: 't', usageType: 'VOICE', teamId: TEAM_ID }], []);
+    expect((await gateway(teamOnly, { policy: { enableWrites: true } }).callTool('remove_cost_threshold', { usageType: 'VOICE' })).isError).toBe(true);
+    expect(teamOnly.mock.calls.some(([, init]) => init?.method === 'DELETE')).toBe(false);
+    const org = thresholds([{ id: 'o', usageType: 'VOICE', teamId: null, userId: null }], []);
+    expect((await gateway(org, { policy: { enableWrites: true } }).callTool('remove_cost_threshold', { usageType: 'VOICE' })).isError).toBeUndefined();
+  });
+
+  it('refuses, and removes nothing, when that cap is not there or the list is left out', async () => {
+    for (const before of [[], [{ id: 'd', usageType: 'DATA', userId: USER_ID }], [{ id: 'x', usageType: 'VOICE', userId: TEAM_ID }], undefined]) {
+      const fetchImpl = thresholds(before, []);
+      const result = await gateway(fetchImpl, { policy: { enableWrites: true } }).callTool('remove_cost_threshold', { usageType: 'VOICE', userId: USER_ID });
+      expect(result.isError, JSON.stringify(before)).toBe(true);
+      expect(fetchImpl.mock.calls.some(([, init]) => init?.method === 'DELETE')).toBe(false);
+    }
+  });
+
+  it('says which other caps of the usage type disappeared with it', async () => {
+    const org = { id: 'o', usageType: 'VOICE', teamId: null, userId: null, maxAmount: 1000 };
+    const team = { id: 't', usageType: 'VOICE', teamId: TEAM_ID, maxAmount: 500 };
+    const fetchImpl = thresholds([org, team, { id: 'd', usageType: 'DATA', maxAmount: 9 }], []);
+    const result = await gateway(fetchImpl, { policy: { enableWrites: true } }).callTool('remove_cost_threshold', { usageType: 'VOICE' });
+    expect(result.structuredContent).toMatchObject({ removed: true, before: { id: 'o', maxAmount: 1000 }, alsoGone: [{ id: 't', teamId: TEAM_ID, maxAmount: 500 }] });
+    const kept = thresholds([org, team], [team]);
+    const quiet = await gateway(kept, { policy: { enableWrites: true } }).callTool('remove_cost_threshold', { usageType: 'VOICE' });
+    expect(quiet.structuredContent).not.toHaveProperty('alsoGone');
+  });
+
+  it('says unknown when the cap is still there after, or the read after fails', async () => {
+    const cap = [{ id: 'u', usageType: 'VOICE', userId: USER_ID }];
+    for (const after of [cap, undefined]) {
+      const fetchImpl = thresholds(cap, after);
+      const result = await gateway(fetchImpl, { policy: { enableWrites: true } }).callTool('remove_cost_threshold', { usageType: 'VOICE', userId: USER_ID });
+      expect(result.isError).toBeUndefined();
+      expect(result.structuredContent).toMatchObject({ removed: 'unknown', before: { id: 'u', usageType: 'VOICE' } });
+    }
+  });
+
+  it('is off when writes are off, and a read tool cannot remove', async () => {
+    const fetchImpl = thresholds([{ id: 'u', usageType: 'VOICE', userId: USER_ID }], []);
+    expect((await gateway(fetchImpl).callTool('remove_cost_threshold', { usageType: 'VOICE', userId: USER_ID })).isError).toBe(true);
+    expect(fetchImpl).not.toHaveBeenCalled();
   });
 });

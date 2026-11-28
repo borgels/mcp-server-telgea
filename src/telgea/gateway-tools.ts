@@ -10,10 +10,11 @@ import type { GatewayQueryValue, TelgeaGatewayClient } from './gateway-client.js
  *
  * Left out on purpose: SIM credentials, number port-ins, raw usage records
  * (who was called or texted, when), live network data of a line (IMEI,
- * serving network), ordering or terminating plans and lines, SIM swaps,
- * creating or changing users and teams, and removing a cost threshold. No
- * tool deletes anything. The three changes (a cost threshold, a data
- * restriction and a line suspension) can each be undone with the same tool.
+ * serving network), ordering or terminating plans and lines, SIM swaps, and
+ * creating or changing users and teams. The three changes (a cost threshold,
+ * a data restriction and a line suspension) can each be undone with the same
+ * tool. One tool deletes: remove_cost_threshold, marked destructive, removes
+ * one spending cap after reading that it is there, and reads again after.
  *
  * The MCP server's own tools (src/tools/telgea.ts) are unchanged.
  */
@@ -30,7 +31,7 @@ export interface GatewayTool {
   name: string;
   title: string;
   description: string;
-  riskLevel: 'read' | 'write';
+  riskLevel: 'read' | 'write' | 'destructive';
   /** The first line of a successful result's text. */
   summary: string;
   upstream: readonly GatewayUpstream[];
@@ -551,6 +552,46 @@ export const GATEWAY_TOOLS: readonly GatewayTool[] = [
     },
   },
   {
+    name: 'remove_cost_threshold',
+    title: 'Remove Telgea cost threshold',
+    description:
+      'Remove the monthly spending cap of one kind of usage for the organisation, a team (teamId) or a user (userId); usage it paused is released, and that usage is then not capped. Reads the caps first and refuses when that exact cap is not there, and reads again after: removed is true only when the cap is gone, otherwise "unknown". The answer gives the removed cap in before (amount, currency, usage type and scope), so set_cost_threshold can set it again, and lists in alsoGone any other cap of the same usage type that disappeared with it. A cap is a setting with no history of its own.',
+    riskLevel: 'destructive',
+    summary: 'Telgea cost threshold removal: see removed for the outcome.',
+    upstream: [get('/v1/cost-thresholds'), { method: 'DELETE', path: '/v1/cost-thresholds' }],
+    input: { usageType, teamId: uuid.optional(), userId: uuid.optional() },
+    async run(client, input) {
+      if (input.teamId !== undefined && input.userId !== undefined) throw new Error('Give teamId or userId, not both.');
+      const scope = query(input, ['usageType', 'teamId', 'userId']);
+      const found = await matchingThreshold(client, input);
+      if (!found.entry) throw new Error('Refused: there is no such cost threshold to remove. Nothing was removed.');
+      // Every cap of the usage type, before and after: a removal must not take others with it unnoticed.
+      const othersBefore = await capsOfType(client, input.usageType);
+      await client.remove('/v1/cost-thresholds', scope);
+      const before = { ...pick(found.entry, THRESHOLD), ...(found.currency !== undefined && found.entry.currency === undefined ? { currency: found.currency } : {}) };
+      let after: Json | undefined | null;
+      let alsoGone: Json[] | undefined;
+      try {
+        after = (await matchingThreshold(client, input)).entry;
+        const othersAfter = await capsOfType(client, input.usageType);
+        const key = (entry: Json) => JSON.stringify([entry.id ?? null, entry.teamId ?? null, entry.userId ?? null]);
+        const left = new Set(othersAfter.map(key));
+        alsoGone = othersBefore.filter(entry => key(entry) !== key(found.entry!) && !left.has(key(entry))).map(entry => pick(entry, THRESHOLD));
+      } catch {
+        after = null;
+      }
+      const extra = alsoGone && alsoGone.length > 0 ? { alsoGone } : {};
+      if (after === undefined) return { removed: true, ...scope, before, ...extra };
+      return {
+        removed: 'unknown',
+        ...scope,
+        before,
+        ...extra,
+        note: 'Telgea did not show the cap as gone after the removal. Look it up with list_cost_thresholds before trying again.',
+      };
+    },
+  },
+  {
     name: 'set_data_restriction',
     title: 'Restrict or restore Telgea data',
     description:
@@ -596,6 +637,34 @@ export const GATEWAY_TOOLS: readonly GatewayTool[] = [
     },
   },
 ];
+
+/**
+ * The cap of exactly this usage type and scope (organisation, team or user),
+ * or undefined when there is none. The answer must hold the list: an answer
+ * without it is not a no.
+ */
+async function matchingThreshold(
+  client: TelgeaGatewayClient,
+  input: Record<string, unknown>,
+): Promise<{ entry: Json | undefined; currency: unknown }> {
+  const answer = asObject(await client.get('/v1/cost-thresholds', query(input, ['usageType', 'teamId', 'userId'])));
+  const list = answer?.thresholds;
+  if (!Array.isArray(list)) throw new Error('Telgea answered without the list of cost thresholds, so nothing was removed.');
+  const wanted = (entry: Json): boolean => {
+    if (entry.usageType !== input.usageType) return false;
+    if (input.userId !== undefined) return entry.userId === input.userId;
+    if (input.teamId !== undefined) return entry.teamId === input.teamId && (entry.userId === undefined || entry.userId === null);
+    return (entry.teamId === undefined || entry.teamId === null) && (entry.userId === undefined || entry.userId === null);
+  };
+  return { entry: list.map(asObject).find((entry): entry is Json => entry !== undefined && wanted(entry)), currency: plain(answer?.currency) };
+}
+
+/** Every cap of one usage type Telgea lists without a scope filter; an answer without the list is not a no. */
+async function capsOfType(client: TelgeaGatewayClient, usageType: unknown): Promise<Json[]> {
+  const list = asObject(await client.get('/v1/cost-thresholds', query({ usageType }, ['usageType'])))?.thresholds;
+  if (!Array.isArray(list)) throw new Error('Telgea answered without the list of cost thresholds, so nothing was removed.');
+  return list.map(asObject).filter((entry): entry is Json => entry !== undefined && entry.usageType === usageType);
+}
 
 /** How many numbers a data restriction reached, without the numbers themselves. */
 function countOf(result: unknown): { numberCount?: number } {
