@@ -210,16 +210,18 @@ describe('Telgea gateway: ordering a subscription', () => {
 
 describe('Telgea gateway: ordering another number', () => {
   const plan = `/v1/user-plans/${USER_ID}`;
+  const held = (...items: unknown[]) => json({ page: 1, pageSize: 100, itemsCount: items.length, items });
 
   it('orders another number for an active subscription and reads the new line back', async () => {
     const t = stub({
       [`GET ${plan}`]: json(PLAN),
+      'GET /v1/numbers': held(LINE, { ...LINE, id: TRAVEL_ID, state: 'SUSPENDED' }),
       'POST /v1/numbers': json({ numberId: LINE_ID, state: 'PROVISIONING' }, 202),
       [`GET /v1/numbers/${LINE_ID}`]: json({ ...LINE, state: 'PROVISIONING', phoneNumber: null, sim: null, activatedAt: null }),
     });
     const result = await call(t.fetchImpl, 'order_line', { userId: USER_ID, countryCode: 'DK' });
     expect(result.isError, result.content[0]?.text).toBeUndefined();
-    expect(t.sent()).toEqual([`GET ${plan}`, 'POST /v1/numbers', `GET /v1/numbers/${LINE_ID}`]);
+    expect(t.sent()).toEqual([`GET ${plan}`, `GET /v1/numbers?userId=${USER_ID}&pageSize=100`, 'POST /v1/numbers', `GET /v1/numbers/${LINE_ID}`]);
     // additionalNumber is ours, always true: the tool exists to add a number, and no caller can set it.
     expect(t.bodies()).toEqual([{ userId: USER_ID, countryCode: 'DK', additionalNumber: true }]);
     expect(result.structuredContent).toMatchObject({ ordered: true, numberId: LINE_ID, acceptedState: 'PROVISIONING', state: 'PROVISIONING' });
@@ -228,10 +230,31 @@ describe('Telgea gateway: ordering another number', () => {
 
   it('refuses, sending nothing, when the subscription is not active, is ending, or Telgea does not say', async () => {
     for (const existing of [NO_PLAN, { ...PLAN, status: 'TERMINATING' }, { ...PLAN, terminationScheduledAt: '2099-01-01T00:00:00.000Z' }, { ...PLAN, terminationScheduledAt: undefined }]) {
-      const t = stub({ [`GET ${plan}`]: json(existing), 'POST /v1/numbers': json({ numberId: LINE_ID }, 202) });
+      const t = stub({ [`GET ${plan}`]: json(existing), 'GET /v1/numbers': held(LINE), 'POST /v1/numbers': json({ numberId: LINE_ID }, 202) });
       const result = await call(t.fetchImpl, 'order_line', { userId: USER_ID, countryCode: 'DK' });
       expect(result.isError, JSON.stringify(existing)).toBe(true);
       expect(result.content[0]!.text).toMatch(/^Refused: .*Nothing was sent\.$/);
+      expect(t.changed()).toBe(false);
+    }
+  });
+
+  it('refuses, sending nothing, while another number of the user is still being set up', async () => {
+    // A just-ordered line has no state yet; PENDING and PROVISIONING are being set up. A retry after a lost answer would
+    // otherwise buy a second number.
+    for (const state of ['PENDING', 'PROVISIONING', null, undefined]) {
+      const t = stub({ [`GET ${plan}`]: json(PLAN), 'GET /v1/numbers': held(LINE, { ...LINE, id: TRAVEL_ID, state }), 'POST /v1/numbers': json({ numberId: LINE_ID }, 202) });
+      const result = await call(t.fetchImpl, 'order_line', { userId: USER_ID, countryCode: 'DK' });
+      expect(result.isError, String(state)).toBe(true);
+      expect(result.content[0]!.text).toMatch(/^Refused: the user already has a number being set up \(state [A-Za-z_]+\)\..*Nothing was sent\.$/);
+      expect(t.changed()).toBe(false);
+    }
+  });
+
+  it('sends nothing when the list of the user’s lines cannot be read or is left out', async () => {
+    for (const list of [json({}, 500), json({ itemsCount: 1 })]) {
+      const t = stub({ [`GET ${plan}`]: json(PLAN), 'GET /v1/numbers': list, 'POST /v1/numbers': json({ numberId: LINE_ID }, 202) });
+      const result = await call(t.fetchImpl, 'order_line', { userId: USER_ID, countryCode: 'DK' });
+      expect(result.isError).toBe(true);
       expect(t.changed()).toBe(false);
     }
   });
@@ -241,7 +264,7 @@ describe('Telgea gateway: ordering another number', () => {
       [json({ state: 'PROVISIONING' }, 202), json(LINE)],
       [json({ numberId: LINE_ID, state: 'PROVISIONING' }, 202), json({}, 500)],
     ] as Array<[Reply, Reply]>) {
-      const t = stub({ [`GET ${plan}`]: json(PLAN), 'POST /v1/numbers': answer, [`GET /v1/numbers/${LINE_ID}`]: after });
+      const t = stub({ [`GET ${plan}`]: json(PLAN), 'GET /v1/numbers': held(LINE), 'POST /v1/numbers': answer, [`GET /v1/numbers/${LINE_ID}`]: after });
       const result = await call(t.fetchImpl, 'order_line', { userId: USER_ID, countryCode: 'DK' });
       expect(result.isError).toBeUndefined();
       expect(result.structuredContent).toMatchObject({ ordered: true, state: 'unknown' });
@@ -284,6 +307,16 @@ describe('Telgea gateway: ending a subscription', () => {
         lines: [line, { ...line, id: TRAVEL_ID, type: 'travel', phoneNumber: null }],
       },
     });
+  });
+
+  it('says in before when Telgea counts more lines than the 100 it listed', async () => {
+    const t = stub({
+      [`GET ${plan}`]: sent => json(sent === 0 ? PLAN : scheduled),
+      'GET /v1/numbers': json({ ...lines, itemsCount: 140 }),
+      [`POST ${plan}/termination`]: json(told, 202),
+    });
+    const result = await call(t.fetchImpl, 'terminate_user_plan', { userId: USER_ID, terminationDate: FUTURE });
+    expect(result.structuredContent).toMatchObject({ termination: 'scheduled', before: { linesTruncated: true, lineCount: 140 } });
   });
 
   it('refuses, sending nothing, what is not active, already ending, without its lines, or a past date', async () => {

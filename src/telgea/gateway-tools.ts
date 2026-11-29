@@ -697,10 +697,10 @@ export const GATEWAY_TOOLS: readonly GatewayTool[] = [
     name: 'order_line',
     title: 'Order another Telgea number',
     description:
-      'Order another local number, on its own eSIM, for a user whose subscription is active, billed at its own local rate under the organisation’s existing Telgea contract. Only the user and the market can be given: no price, billing entity, payment method or recipient. The organisation must have several numbers per person enabled, or Telgea refuses it. Refuses, and sends nothing, when the user’s subscription is not active or is scheduled to end. Each call buys one more number: if an answer is lost, look with get_user_plan before ordering again. Reads the new line back and returns its state (PROVISIONING, then READY), or "unknown".',
+      'Order another local number, on its own eSIM, for a user whose subscription is active, billed at its own local rate under the organisation’s existing Telgea contract. Only the user and the market can be given: no price, billing entity, payment method or recipient. The organisation must have several numbers per person enabled, or Telgea refuses it. Refuses, and sends nothing, when the user’s subscription is not active or is scheduled to end, or when the user already has a number still being set up (PENDING, PROVISIONING or no state yet), so a retry after a lost answer cannot buy a second number: wait until the first is ready. Reads the new line back and returns its state (PROVISIONING, then READY), or "unknown".',
     riskLevel: 'write',
     summary: 'Telgea number ordered: see state for where it is.',
-    upstream: [get('/v1/user-plans/{userId}'), { method: 'POST', path: '/v1/numbers' }, get('/v1/numbers/{numberId}')],
+    upstream: [get('/v1/user-plans/{userId}'), get('/v1/numbers'), { method: 'POST', path: '/v1/numbers' }, get('/v1/numbers/{numberId}')],
     input: { userId: uuid, countryCode: market },
     async run(client, input) {
       const plan = asObject(await client.get(`/v1/user-plans/${segment(input.userId)}`)) ?? {};
@@ -711,6 +711,16 @@ export const GATEWAY_TOOLS: readonly GatewayTool[] = [
       }
       if (plan.terminationScheduledAt !== null) {
         throw new Error(`Refused: the user’s subscription is scheduled to end (${shownDate(plan.terminationScheduledAt)}). Nothing was sent.`);
+      }
+      // A line still being set up (a just-ordered line has no state yet) means an earlier order may be under way: a
+      // retry after a lost answer would buy a second number, so nothing is sent until the first is ready.
+      const held = asObject(await client.get('/v1/numbers', { userId: String(input.userId), pageSize: 100 }))?.items;
+      if (!Array.isArray(held)) throw new Error('Telgea answered without the list of the user’s lines, so nothing was sent.');
+      const settingUp = held.map(asObject).find(line => line !== undefined && (line.state === null || line.state === undefined || SETTING_UP.has(String(line.state))));
+      if (settingUp) {
+        throw new Error(
+          `Refused: the user already has a number being set up (state ${shownStatus(settingUp.state)}). Wait until it is ready, then order again if another is still needed. Nothing was sent.`,
+        );
       }
       const answer = asObject(
         await client.send('POST', '/v1/numbers', { userId: input.userId, countryCode: input.countryCode, additionalNumber: true }),
@@ -741,11 +751,15 @@ export const GATEWAY_TOOLS: readonly GatewayTool[] = [
       if (plan.terminationScheduledAt !== null) {
         throw new Error(`Refused: the subscription is already scheduled to end (${shownDate(plan.terminationScheduledAt)}). Nothing was sent.`);
       }
-      const lines = asObject(await client.get('/v1/numbers', { userId: String(input.userId), pageSize: 100 }))?.items;
+      const listed = asObject(await client.get('/v1/numbers', { userId: String(input.userId), pageSize: 100 }));
+      const lines = listed?.items;
       if (!Array.isArray(lines)) throw new Error('Telgea answered without the list of the user’s lines, so nothing was sent.');
+      const total = listed?.itemsCount;
       const before = {
         ...pick(plan, { userId: plain, status: plain, teamId: plain, localNumberCount: plain, terminationScheduledAt: plain }),
         lines: lines.map(line => pick(line, BEFORE_LINE)),
+        // The first 100 lines only: Telgea counts more.
+        ...(typeof total === 'number' && total > lines.length ? { linesTruncated: true, lineCount: total } : {}),
       };
       const answer = await client.send('POST', `${path}/termination`, { terminationDate: input.terminationDate });
       const told = pick(answer, { activeUntil: plain, numberIds: ids });
@@ -796,6 +810,9 @@ export const GATEWAY_TOOLS: readonly GatewayTool[] = [
     },
   },
 ];
+
+/** Line states of a number that is still being set up. */
+const SETTING_UP: ReadonlySet<string> = new Set(['PENDING', 'PROVISIONING']);
 
 const ORDER_UNKNOWN =
   'Telgea accepted the order, but reading it back afterwards did not show it. Look it up with get_user_plan before ordering again.';

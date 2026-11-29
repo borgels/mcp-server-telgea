@@ -8,7 +8,9 @@
     and the market, for a user without a subscription; `order_line` (`write`)
     sends `POST /v1/numbers` with the user, the market and
     `additionalNumber: true`, for a user whose subscription is active and not
-    ending. Both are billed under the organisation's existing Telgea contract;
+    ending, and who has no other number still being set up (`PENDING`,
+    `PROVISIONING` or no state yet, read from `GET /v1/numbers?userId`), so a
+    retry after a lost answer cannot buy a second number. Both are billed under the organisation's existing Telgea contract;
     no price, billing entity, payment method or recipient can be given. Each
     reads first and refuses, sending nothing, what does not fit, and reads
     back the status (or state) after, `"unknown"` when that read fails.
@@ -16,7 +18,8 @@
     `POST .../termination` with only the date (today or later; never
     `deleteUser`). Each reads first and refuses, sending nothing, what is not
     in service or already scheduled to end; returns what was there in
-    `before`; and reads again after: `termination: "scheduled"` with
+    `before` (with `linesTruncated` and `lineCount` when Telgea counts more
+    than the 100 lines listed); and reads again after: `termination: "scheduled"` with
     `scheduledEnd` only when Telgea shows the end date, otherwise
     `"unknown"` with a fixed note. Telgea suspends the lines on the date,
     switches them off 14 days later, does not prorate billing, and has no way
