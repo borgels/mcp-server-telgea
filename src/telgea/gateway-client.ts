@@ -22,6 +22,34 @@ export const DEFAULT_TIMEOUT_MS = 30_000;
 
 export type GatewayQueryValue = string | number | boolean | null | undefined;
 
+/** One path segment as the gateway tools build it (a validated uuid, encoded). */
+const ID = '[A-Za-z0-9-]{1,64}';
+
+/**
+ * The fixed list of changes an embedded client may send: every request that is not a GET must match one of these,
+ * method and path, or it is refused before anything is sent.
+ */
+export const GATEWAY_WRITES: ReadonlyArray<{ readonly method: 'POST' | 'PUT' | 'DELETE'; readonly pattern: RegExp }> = [
+  { method: 'PUT', pattern: /^\/v1\/cost-thresholds$/ },
+  { method: 'DELETE', pattern: /^\/v1\/cost-thresholds$/ },
+  { method: 'POST', pattern: new RegExp(`^/v1/numbers/${ID}/data-restriction$`) },
+  { method: 'DELETE', pattern: new RegExp(`^/v1/numbers/${ID}/data-restriction$`) },
+  { method: 'POST', pattern: new RegExp(`^/v1/user-plans/${ID}/data-restriction$`) },
+  { method: 'DELETE', pattern: new RegExp(`^/v1/user-plans/${ID}/data-restriction$`) },
+  { method: 'POST', pattern: new RegExp(`^/v1/numbers/${ID}/suspension$`) },
+  { method: 'DELETE', pattern: new RegExp(`^/v1/numbers/${ID}/suspension$`) },
+  // Ordering a subscription or another line, and ending one: billed under the organisation's existing contract.
+  { method: 'POST', pattern: /^\/v1\/user-plans$/ },
+  { method: 'POST', pattern: /^\/v1\/numbers$/ },
+  { method: 'POST', pattern: new RegExp(`^/v1/user-plans/${ID}/termination$`) },
+  { method: 'POST', pattern: new RegExp(`^/v1/numbers/${ID}/termination$`) },
+];
+
+/** True when a change (method and path) is on the fixed list. */
+export function isListedWrite(method: string, path: string): boolean {
+  return GATEWAY_WRITES.some(write => write.method === method && write.pattern.test(path));
+}
+
 /** Our own guidance per HTTP status. */
 const STATUS_HINTS: Record<number, string> = {
   400: 'Telgea refused the values. Check the ids and values.',
@@ -123,6 +151,9 @@ export class TelgeaGatewayClient {
     body?: unknown,
   ): Promise<T> {
     const url = this.buildUrl(path, query);
+    if (method !== 'GET' && !isListedWrite(method, path)) {
+      throw new Error(`Refusing a change that is not on the gateway's fixed list (${method}); nothing was sent.`);
+    }
     const headers: Record<string, string> = {
       Accept: 'application/json, application/problem+json',
       'x-api-key': this.apiKey,

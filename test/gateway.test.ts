@@ -21,6 +21,8 @@ const USER_ID = '11111111-1111-4111-8111-111111111111';
 const LINE_ID = '22222222-2222-4222-8222-222222222222';
 const TEAM_ID = '33333333-3333-4333-8333-333333333333';
 const POOL_ID = '44444444-4444-4444-8444-444444444444';
+/** A user without a subscription, whom the stub answers with an INACTIVE plan. */
+const NEW_USER_ID = '55555555-5555-4555-8555-555555555555';
 
 let dir: string;
 
@@ -67,6 +69,7 @@ const LINE = {
   userId: USER_ID,
   createdAt: '2026-01-01T00:00:00Z',
   activatedAt: '2026-01-02T00:00:00Z',
+  terminationScheduledAt: null,
 };
 const PLAN = {
   userId: USER_ID,
@@ -79,6 +82,7 @@ const PLAN = {
   localNumbers: [LINE],
   localNumberCount: 1,
   travelNumber: null,
+  terminationScheduledAt: null,
 };
 
 /** A Telgea that answers by path, with SIM data wherever the real one may put it. */
@@ -93,6 +97,12 @@ function telgea() {
     if (path === '/v1/cost-thresholds' && method === 'DELETE') return new Response(null, { status: 204 });
     if (path === '/v1/cost-thresholds' && method === 'PUT') {
       return jsonResponse({ threshold: { id: 'c', usageType: 'VOICE', maxAmount: 100 }, appliesFromNextMonth: false, releasedNumberCount: 0 });
+    }
+    if (path.endsWith('/termination')) return jsonResponse({ terminationDate: '2099-12-31', activeUntil: '2099-12-31T00:00:00.000Z', numberIds: [LINE_ID] }, 202);
+    if (path === '/v1/user-plans' && method === 'POST') return jsonResponse({ status: 'PROVISIONING', localNumberId: LINE_ID, travelNumberId: null });
+    if (path === '/v1/numbers' && method === 'POST') return jsonResponse({ numberId: LINE_ID, state: 'PROVISIONING' }, 202);
+    if (path === `/v1/user-plans/${NEW_USER_ID}`) {
+      return jsonResponse({ ...PLAN, userId: NEW_USER_ID, status: 'INACTIVE', localNumber: null, localNumbers: [], localNumberCount: 0 });
     }
     if (path.startsWith('/v1/user-plans/')) return jsonResponse(PLAN);
     if (path === `/v1/numbers/${LINE_ID}`) return jsonResponse(LINE);
@@ -159,6 +169,10 @@ const MINIMAL_INPUT: Record<string, GatewayJsonObject> = {
   set_data_restriction: { numberId: LINE_ID, action: 'restrict' },
   set_line_suspension: { numberId: LINE_ID, action: 'suspend' },
   remove_cost_threshold: { usageType: 'VOICE', userId: USER_ID },
+  order_user_plan: { userId: NEW_USER_ID, countryCode: 'dk' },
+  order_line: { userId: USER_ID, countryCode: 'DK' },
+  terminate_user_plan: { userId: USER_ID, terminationDate: '2099-12-31' },
+  terminate_line: { numberId: LINE_ID, terminationDate: '2099-12-31' },
 };
 /** Inputs that reach the other upstream requests. */
 const MORE_INPUTS: Array<[string, GatewayJsonObject]> = [
@@ -168,7 +182,16 @@ const MORE_INPUTS: Array<[string, GatewayJsonObject]> = [
   ['set_data_restriction', { userId: USER_ID, action: 'restore' }],
   ['set_line_suspension', { numberId: LINE_ID, action: 'restore' }],
 ];
-const WRITES = ['set_cost_threshold', 'set_data_restriction', 'set_line_suspension', 'remove_cost_threshold'];
+const WRITES = [
+  'set_cost_threshold',
+  'set_data_restriction',
+  'set_line_suspension',
+  'remove_cost_threshold',
+  'order_user_plan',
+  'order_line',
+  'terminate_user_plan',
+  'terminate_line',
+];
 
 describe('Telgea gateway surface', () => {
   it('uses test keys the gateway admits', () => {
@@ -196,6 +219,10 @@ describe('Telgea gateway surface', () => {
       ['remove_cost_threshold', 'destructive', false, false],
       ['set_data_restriction', 'write', false, false],
       ['set_line_suspension', 'write', false, false],
+      ['order_user_plan', 'write', false, false],
+      ['order_line', 'write', false, false],
+      ['terminate_user_plan', 'destructive', false, false],
+      ['terminate_line', 'destructive', false, false],
     ]);
     expect(Object.keys(MINIMAL_INPUT).sort()).toEqual(telgeaToolCatalog.map(tool => tool.name).sort());
     const names = telgeaToolCatalog.map(tool => tool.name);
@@ -342,6 +369,7 @@ describe('Telgea gateway SIM data and personal data in answers', () => {
       userId: USER_ID,
       createdAt: '2026-01-01T00:00:00Z',
       activatedAt: '2026-01-02T00:00:00Z',
+      terminationScheduledAt: null,
     });
     const plan = await gateway(telgea()).callTool('get_user_plan', { email: 'jane@example.com' });
     const lineView = { id: LINE_ID, type: 'local', countryCode: 'DK', phoneNumber: '+4511223344', state: 'READY' };
@@ -356,6 +384,7 @@ describe('Telgea gateway SIM data and personal data in answers', () => {
       localNumber: lineView,
       localNumbers: [lineView],
       travelNumber: null,
+      terminationScheduledAt: null,
     });
   });
 
