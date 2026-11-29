@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.7.0
+
+- Gateway: four new tools, off by default like every change, for ordering and
+  ending subscriptions and lines.
+  - `order_user_plan` (`write`) sends `POST /v1/user-plans` with only the user
+    and the market, for a user without a subscription; `order_line` (`write`)
+    sends `POST /v1/numbers` with the user, the market and
+    `additionalNumber: true`, for a user whose subscription is active and not
+    ending. Both are billed under the organisation's existing Telgea contract;
+    no price, billing entity, payment method or recipient can be given. Each
+    reads first and refuses, sending nothing, what does not fit, and reads
+    back the status (or state) after, `"unknown"` when that read fails.
+  - `terminate_user_plan` and `terminate_line` (`destructive`) send
+    `POST .../termination` with only the date (today or later; never
+    `deleteUser`). Each reads first and refuses, sending nothing, what is not
+    in service or already scheduled to end; returns what was there in
+    `before`; and reads again after: `termination: "scheduled"` with
+    `scheduledEnd` only when Telgea shows the end date, otherwise
+    `"unknown"` with a fixed note. Telgea suspends the lines on the date,
+    switches them off 14 days later, does not prorate billing, and has no way
+    to undo a termination.
+- The embedded client refuses any change that is not on its fixed list
+  (`GATEWAY_WRITES`), method and path, before anything is sent.
+
 ## 0.6.0
 
 - Gateway: new tool `remove_cost_threshold` (`riskLevel: 'destructive'`, off

@@ -1,4 +1,5 @@
 import { z } from 'zod/v4';
+import { TelgeaAnswerError } from '../errors.js';
 import type { GatewayQueryValue, TelgeaGatewayClient } from './gateway-client.js';
 
 /**
@@ -10,11 +11,21 @@ import type { GatewayQueryValue, TelgeaGatewayClient } from './gateway-client.js
  *
  * Left out on purpose: SIM credentials, number port-ins, raw usage records
  * (who was called or texted, when), live network data of a line (IMEI,
- * serving network), ordering or terminating plans and lines, SIM swaps, and
- * creating or changing users and teams. The three changes (a cost threshold,
- * a data restriction and a line suspension) can each be undone with the same
- * tool. One tool deletes: remove_cost_threshold, marked destructive, removes
- * one spending cap after reading that it is there, and reads again after.
+ * serving network), SIM swaps, deleting users, and creating or changing users
+ * and teams. The three settings (a cost threshold, a data restriction and a
+ * line suspension) can each be undone with the same tool. One tool deletes:
+ * remove_cost_threshold, marked destructive, removes one spending cap after
+ * reading that it is there, and reads again after.
+ *
+ * Ordering and ending: order_user_plan and order_line buy a subscription or
+ * another number under the organisation's existing Telgea contract; the only
+ * inputs are the user and the market, so no price, billing entity, payment
+ * method or recipient can be chosen. terminate_user_plan and terminate_line,
+ * marked destructive, end a subscription or one line on a date: each reads
+ * what is there first and refuses what is not in service or already ending,
+ * returns it as `before`, and reads again after, saying `scheduled` only when
+ * Telgea shows the end date. A termination cannot be undone through Telgea's
+ * API, and the user is never deleted with it.
  *
  * The MCP server's own tools (src/tools/telgea.ts) are unchanged.
  */
@@ -58,6 +69,10 @@ const msisdn = z
   .string()
   .trim()
   .regex(/^\+\d{6,15}$/, 'a phone number in E.164 form, e.g. +4512345678');
+const market = country.describe(
+  'The market of the number, e.g. DK: one the organisation’s Telgea contract covers. The plan and its price follow from the contract.',
+);
+const terminationDate = isoDate.describe('The date the line stops, YYYY-MM-DD: today or later.');
 const usageType = z.enum(['DATA', 'VOICE', 'SMS', 'MMS']).describe('VOICE means international calling.');
 const lineState = z.enum([
   'PENDING',
@@ -182,6 +197,12 @@ const LINE: Projection = {
   activatedAt: plain,
   terminationScheduledAt: plain,
 };
+/** A line as `before` gives it when a subscription ends: when it was created and went into service. */
+const BEFORE_LINE: Projection = { ...LINE_ROW, activatedAt: plain };
+/** A list of ids (strings only). */
+function ids(value: unknown): unknown {
+  return Array.isArray(value) ? value.filter(entry => typeof entry === 'string') : undefined;
+}
 const BUCKET: Projection = { interval: plain, usage: numbers };
 const STATS: Projection = { highest: plain, lowest: plain, average: plain };
 const ANALYTICS: Projection = {
@@ -636,7 +657,184 @@ export const GATEWAY_TOOLS: readonly GatewayTool[] = [
       return { numberId: input.numberId, action: input.action, accepted: true };
     },
   },
+  {
+    name: 'order_user_plan',
+    title: 'Order Telgea subscription',
+    description:
+      'Order a subscription (user plan) for an existing user who has none: a local number in the given market on an eSIM, billed under the organisation’s existing Telgea contract at the price that contract sets. Only the user and the market can be given: no price, billing entity, payment method or recipient. Refuses, and sends nothing, when the user already has a subscription (use order_line for another number). Reads the subscription back after the order and returns Telgea’s status (PROVISIONING while the eSIM is set up, then ACTIVE), or "unknown" when the read fails. The eSIM activation code is never returned; Telgea sends the user installation instructions where the organisation has that turned on.',
+    riskLevel: 'write',
+    summary: 'Telgea subscription ordered: see status for where it is.',
+    upstream: [get('/v1/user-plans/{userId}'), { method: 'POST', path: '/v1/user-plans' }],
+    input: { userId: uuid, countryCode: market },
+    async run(client, input) {
+      const path = `/v1/user-plans/${segment(input.userId)}`;
+      let existing: Json | undefined;
+      try {
+        existing = asObject(await client.get(path)) ?? {};
+      } catch (error) {
+        // Telgea answers 404 for a user it has no plan for; anything else stops the order.
+        if (!(error instanceof TelgeaAnswerError && error.status === 404)) throw error;
+      }
+      if (existing && typeof existing.status !== 'string') {
+        throw new Error('Refused: Telgea’s answer did not show whether this user has a subscription. Nothing was sent.');
+      }
+      if (existing && (existing.status !== 'INACTIVE' || numberCount(existing) !== 0)) {
+        throw new Error(
+          `Refused: this user already has a subscription (status ${shownStatus(existing.status)}). Use order_line to add another number. Nothing was sent.`,
+        );
+      }
+      const answer = await client.send('POST', '/v1/user-plans', { userId: input.userId, countryCode: input.countryCode });
+      const accepted = pick(answer, { status: plain, localNumberId: plain });
+      const ordered = { ordered: true, userId: input.userId, countryCode: input.countryCode, acceptedStatus: accepted.status, localNumberId: accepted.localNumberId };
+      const after = await readAfter(() => client.get(path));
+      if (!after || typeof after.status !== 'string') {
+        return { ...ordered, status: 'unknown', note: ORDER_UNKNOWN };
+      }
+      return { ...ordered, ...pick(after, { status: plain, localNumber: objectOf(PLAN_LINE) }) };
+    },
+  },
+  {
+    name: 'order_line',
+    title: 'Order another Telgea number',
+    description:
+      'Order another local number, on its own eSIM, for a user whose subscription is active, billed at its own local rate under the organisation’s existing Telgea contract. Only the user and the market can be given: no price, billing entity, payment method or recipient. The organisation must have several numbers per person enabled, or Telgea refuses it. Refuses, and sends nothing, when the user’s subscription is not active or is scheduled to end. Each call buys one more number: if an answer is lost, look with get_user_plan before ordering again. Reads the new line back and returns its state (PROVISIONING, then READY), or "unknown".',
+    riskLevel: 'write',
+    summary: 'Telgea number ordered: see state for where it is.',
+    upstream: [get('/v1/user-plans/{userId}'), { method: 'POST', path: '/v1/numbers' }, get('/v1/numbers/{numberId}')],
+    input: { userId: uuid, countryCode: market },
+    async run(client, input) {
+      const plan = asObject(await client.get(`/v1/user-plans/${segment(input.userId)}`)) ?? {};
+      if (plan.status !== 'ACTIVE') {
+        throw new Error(
+          `Refused: the user has no active subscription (status ${shownStatus(plan.status)}); order one with order_user_plan. Nothing was sent.`,
+        );
+      }
+      if (plan.terminationScheduledAt !== null) {
+        throw new Error(`Refused: the user’s subscription is scheduled to end (${shownDate(plan.terminationScheduledAt)}). Nothing was sent.`);
+      }
+      const answer = asObject(
+        await client.send('POST', '/v1/numbers', { userId: input.userId, countryCode: input.countryCode, additionalNumber: true }),
+      );
+      const numberId = typeof answer?.numberId === 'string' && /^[A-Za-z0-9-]{1,64}$/.test(answer.numberId) ? answer.numberId : undefined;
+      const ordered = { ordered: true, userId: input.userId, countryCode: input.countryCode, numberId, acceptedState: plain(answer?.state) };
+      const after = numberId === undefined ? undefined : await readAfter(() => client.get(`/v1/numbers/${segment(numberId)}`));
+      if (!after) return { ...ordered, state: 'unknown', note: ORDER_UNKNOWN };
+      return { ...ordered, state: plain(after.state) ?? null, line: pick(after, LINE) };
+    },
+  },
+  {
+    name: 'terminate_user_plan',
+    title: 'End Telgea subscription',
+    description:
+      'End a user’s whole subscription on a date (today or later): every number the user holds, and the travel line with them. Telgea suspends the lines on that date and switches them off at the network 14 days later; billing is not prorated and runs to activeUntil, the end of the period already paid for. This cannot be undone through this connection or Telgea’s API. The user is not deleted. Reads the subscription and its lines first and refuses, sending nothing, when it is not ACTIVE or is already scheduled to end; returns what was there in before (status, team, and each line’s number, type, state and start date). Reads again after: termination is "scheduled" with scheduledEnd only when Telgea shows the end date, otherwise "unknown".',
+    riskLevel: 'destructive',
+    summary: 'Telgea subscription termination: see termination for the outcome.',
+    upstream: [get('/v1/user-plans/{userId}'), get('/v1/numbers'), { method: 'POST', path: '/v1/user-plans/{userId}/termination' }],
+    input: { userId: uuid, terminationDate },
+    async run(client, input) {
+      assertNotPast(String(input.terminationDate));
+      const path = `/v1/user-plans/${segment(input.userId)}`;
+      const plan = asObject(await client.get(path)) ?? {};
+      if (plan.status !== 'ACTIVE') {
+        throw new Error(`Refused: the subscription is not active (status ${shownStatus(plan.status)}), so there is nothing to end. Nothing was sent.`);
+      }
+      if (plan.terminationScheduledAt !== null) {
+        throw new Error(`Refused: the subscription is already scheduled to end (${shownDate(plan.terminationScheduledAt)}). Nothing was sent.`);
+      }
+      const lines = asObject(await client.get('/v1/numbers', { userId: String(input.userId), pageSize: 100 }))?.items;
+      if (!Array.isArray(lines)) throw new Error('Telgea answered without the list of the user’s lines, so nothing was sent.');
+      const before = {
+        ...pick(plan, { userId: plain, status: plain, teamId: plain, localNumberCount: plain, terminationScheduledAt: plain }),
+        lines: lines.map(line => pick(line, BEFORE_LINE)),
+      };
+      const answer = await client.send('POST', `${path}/termination`, { terminationDate: input.terminationDate });
+      const told = pick(answer, { activeUntil: plain, numberIds: ids });
+      const after = await readAfter(() => client.get(path));
+      const scheduledEnd = after?.terminationScheduledAt;
+      const common = { userId: input.userId, terminationDate: input.terminationDate, activeUntil: told.activeUntil, endingNumberIds: told.numberIds };
+      if (typeof scheduledEnd === 'string' && scheduledEnd !== '') {
+        return { termination: 'scheduled', ...common, scheduledEnd, status: plain(after!.status), before };
+      }
+      return { termination: 'unknown', ...common, before, note: TERMINATION_UNKNOWN };
+    },
+  },
+  {
+    name: 'terminate_line',
+    title: 'End Telgea line',
+    description:
+      'End one line (number) on a date (today or later), leaving the user’s other numbers live; a travel eSIM raised against this line’s plan can end with it, and is then listed in alsoEndingNumberIds. Telgea suspends the line on that date and switches it off at the network 14 days later; billing is not prorated and runs to activeUntil. This cannot be undone through this connection or Telgea’s API. The user is not deleted. Reads the line first and refuses, sending nothing, when it is not READY or SUSPENDED or is already scheduled to end; returns what was there in before (number, type, state, holder and start date). Reads again after: termination is "scheduled" with scheduledEnd only when Telgea shows the end date, otherwise "unknown".',
+    riskLevel: 'destructive',
+    summary: 'Telgea line termination: see termination for the outcome.',
+    upstream: [get('/v1/numbers/{numberId}'), { method: 'POST', path: '/v1/numbers/{numberId}/termination' }],
+    input: { numberId: uuid, terminationDate },
+    async run(client, input) {
+      assertNotPast(String(input.terminationDate));
+      const path = `/v1/numbers/${segment(input.numberId)}`;
+      const line = asObject(await client.get(path)) ?? {};
+      if (line.state !== 'READY' && line.state !== 'SUSPENDED') {
+        throw new Error(`Refused: the line is not in service (state ${shownStatus(line.state)}), so there is nothing to end. Nothing was sent.`);
+      }
+      if (line.terminationScheduledAt !== null) {
+        throw new Error(`Refused: the line is already scheduled to end (${shownDate(line.terminationScheduledAt)}). Nothing was sent.`);
+      }
+      const before = pick(line, LINE);
+      const answer = await client.send('POST', `${path}/termination`, { terminationDate: input.terminationDate });
+      const told = pick(answer, { activeUntil: plain, numberIds: ids });
+      const others = Array.isArray(told.numberIds) ? (told.numberIds as string[]).filter(id => id !== input.numberId) : [];
+      const after = await readAfter(() => client.get(path));
+      const scheduledEnd = after?.terminationScheduledAt;
+      const common = {
+        numberId: input.numberId,
+        terminationDate: input.terminationDate,
+        activeUntil: told.activeUntil,
+        ...(others.length > 0 ? { alsoEndingNumberIds: others } : {}),
+      };
+      if (typeof scheduledEnd === 'string' && scheduledEnd !== '') {
+        return { termination: 'scheduled', ...common, scheduledEnd, state: plain(after!.state), before };
+      }
+      return { termination: 'unknown', ...common, before, note: TERMINATION_UNKNOWN };
+    },
+  },
 ];
+
+const ORDER_UNKNOWN =
+  'Telgea accepted the order, but reading it back afterwards did not show it. Look it up with get_user_plan before ordering again.';
+const TERMINATION_UNKNOWN =
+  'Telgea accepted the termination, but did not show an end date when read afterwards. Look it up with get_user_plan or get_line before trying again.';
+
+/** The answer of a read after a change, or undefined when it failed: the change itself was already sent. */
+async function readAfter(read: () => Promise<unknown>): Promise<Json | undefined> {
+  try {
+    return asObject(await read());
+  } catch {
+    return undefined;
+  }
+}
+
+/** How many local numbers a plan holds, or undefined when Telgea did not say. */
+function numberCount(plan: Json): number | undefined {
+  if (typeof plan.localNumberCount === 'number') return plan.localNumberCount;
+  if (Array.isArray(plan.localNumbers)) return plan.localNumbers.length;
+  return undefined;
+}
+
+/** A status or state from Telgea, shown in our own refusal only in the form of one. */
+function shownStatus(value: unknown): string {
+  return typeof value === 'string' && /^[A-Z_]{1,40}$/.test(value) ? value : 'unknown';
+}
+
+/** A date from Telgea, shown in our own refusal only in the form of one. */
+function shownDate(value: unknown): string {
+  return typeof value === 'string' && /^\d{4}-\d{2}-\d{2}(T[0-9:.]{1,18}Z?)?$/.test(value) ? value : 'date not given';
+}
+
+/** A termination date may be today or later (UTC), as Telgea requires; a past date is refused before anything is sent. */
+function assertNotPast(date: string): void {
+  if (Number.isNaN(Date.parse(`${date}T00:00:00Z`))) throw new Error('terminationDate must be a valid date.');
+  if (date < new Date().toISOString().slice(0, 10)) {
+    throw new Error('Refused: terminationDate is in the past; Telgea accepts today or a later date. Nothing was sent.');
+  }
+}
 
 /**
  * The cap of exactly this usage type and scope (organisation, team or user),
