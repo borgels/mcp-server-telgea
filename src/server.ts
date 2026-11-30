@@ -14,7 +14,7 @@ let sharedClient: TelgeaClient | undefined;
 
 /**
  * The HTTP transport builds one McpServer per request, but the request
- * budget and read cache must span requests, so they share one client.
+ * budget must span requests, so they share one client. No answer is stored.
  */
 export function defaultClient(): TelgeaClient {
   sharedClient ??= new TelgeaClient();

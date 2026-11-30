@@ -34,7 +34,6 @@ export function fakeTelgea(handler: Handler) {
   const client = new TelgeaClient({
     apiKey: 'test-key',
     fetchImpl,
-    cacheTtlMs: 0,
     retryDelayMs: 0,
     budget: new RequestBudget(1000),
   });

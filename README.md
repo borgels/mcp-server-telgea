@@ -23,7 +23,8 @@ This is an independent, unofficial project. It is not developed, endorsed or sup
   - **Port-ins are checked first.** Telgea validates them during prepare, and invalid data stops the operation there.
 - **The daily budget is protected.** Telgea allows **1000 requests per key per 24 hours** across every endpoint.
   - The server counts its own requests in a rolling window and refuses locally once `TELGEA_DAILY_REQUEST_BUDGET` is reached. `TELGEA_BUDGET_STATE` keeps the count across restarts.
-  - Lists fetch one page unless `maxPages` asks for more, and reads are cached briefly (`TELGEA_CACHE_TTL_MS`). `telgea_server_status` shows what is left.
+  - Lists fetch one page unless `maxPages` asks for more. `telgea_server_status` shows what is left.
+- **No answer is stored.** Every call reads fresh from Telgea; the server keeps no copy of what Telgea answers, not even briefly in memory.
 - **Writes need `TELGEA_ENABLE_WRITES=true`.** The tool policy checks this, and so does every write path.
 - **Attribution goes in the audit log.** Telgea records every change against the API key. The JSONL audit (`TELGEA_AUDIT_LOG`) records:
   - the gateway-verified user (`X-MCP-User`) and the tool;
@@ -58,7 +59,7 @@ TELGEA_OPERATION_SECRET=…          # openssl rand -hex 32
 MCP_HTTP_TOKEN=…                   # shared with the gateway; openssl rand -hex 32
 ```
 
-`TELGEA_DAILY_REQUEST_BUDGET` (at least 1), `TELGEA_CACHE_TTL_MS` (0-86400000, 0 disables the cache) and `TELGEA_TIMEOUT_MS` (1-600000) must be plain integers; an invalid or out-of-range value stops the server at startup instead of silently disabling the limit.
+`TELGEA_DAILY_REQUEST_BUDGET` (at least 1) and `TELGEA_TIMEOUT_MS` (1-600000) must be plain integers; an invalid or out-of-range value stops the server at startup instead of silently disabling the limit.
 
 ### HTTP transport
 

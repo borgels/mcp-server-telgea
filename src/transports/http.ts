@@ -17,7 +17,7 @@ async function main(): Promise<void> {
 
   try {
     // Validate the Telgea client configuration (base URL, timeout, request
-    // budget, cache TTL) once at startup; the client is shared by all
+    // budget) once at startup; the client is shared by all
     // requests.
     defaultClient();
   } catch (error) {
