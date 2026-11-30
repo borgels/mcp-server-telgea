@@ -1,7 +1,7 @@
 import { mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { redactSecrets, TelgeaHttpError } from '../src/errors.js';
 import { RequestBudget } from '../src/telgea/budget.js';
 import { pathSegment, TelgeaClient } from '../src/telgea/client.js';
@@ -32,15 +32,27 @@ describe('TelgeaClient', () => {
     await expect(client.send('POST', '/v1/teams', { idempotencyKey: 'bad key' })).rejects.toThrow(/Idempotency key/);
   });
 
-  it('caches GETs and drops the cache on any write', async () => {
-    const { fetchImpl } = fakeTelgea(() => ({ items: [] }));
-    const client = new TelgeaClient({ apiKey: 'k', fetchImpl, cacheTtlMs: 60_000, budget: new RequestBudget(100) });
-    await client.get('/v1/teams');
-    await client.get('/v1/teams');
-    expect(fetchImpl).toHaveBeenCalledTimes(1);
-    await client.send('POST', '/v1/teams', { body: { name: 'x' } });
-    await client.get('/v1/teams');
-    expect(fetchImpl).toHaveBeenCalledTimes(3);
+  it('stores no answer: two identical reads fetch twice and each returns what Telgea said then', async () => {
+    let calls = 0;
+    const { fetchImpl } = fakeTelgea(() => ({ items: [{ id: `team-${++calls}`, name: `Sales ${calls}` }] }));
+    const client = new TelgeaClient({ apiKey: 'k', fetchImpl, budget: new RequestBudget(100) });
+    await expect(client.get('/v1/teams')).resolves.toEqual({ items: [{ id: 'team-1', name: 'Sales 1' }] });
+    await expect(client.get('/v1/teams')).resolves.toEqual({ items: [{ id: 'team-2', name: 'Sales 2' }] });
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+  });
+
+  it('ignores an old TELGEA_CACHE_TTL_MS setting and still reads fresh', async () => {
+    vi.stubEnv('TELGEA_CACHE_TTL_MS', '60000');
+    try {
+      let calls = 0;
+      const { fetchImpl } = fakeTelgea(() => ({ state: calls++ === 0 ? 'READY' : 'SUSPENDED' }));
+      const client = new TelgeaClient({ apiKey: 'k', fetchImpl, budget: new RequestBudget(100) });
+      await expect(client.get('/v1/numbers/x')).resolves.toEqual({ state: 'READY' });
+      await expect(client.get('/v1/numbers/x')).resolves.toEqual({ state: 'SUSPENDED' });
+      expect(fetchImpl).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it('retries a 503 once', async () => {
@@ -116,7 +128,7 @@ describe('RequestBudget', () => {
   it('counts every request the client sends, including a 503 retry', async () => {
     const budget = new RequestBudget(1);
     const { fetchImpl } = fakeTelgea(() => problem(503, 'UNAVAILABLE', 'down'));
-    const client = new TelgeaClient({ apiKey: 'k', fetchImpl, budget, retryDelayMs: 0, cacheTtlMs: 0 });
+    const client = new TelgeaClient({ apiKey: 'k', fetchImpl, budget, retryDelayMs: 0 });
     await expect(client.get('/v1/teams')).rejects.toThrow(/budget exhausted/);
     expect(fetchImpl).toHaveBeenCalledTimes(1);
   });

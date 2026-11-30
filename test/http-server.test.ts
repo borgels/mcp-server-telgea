@@ -336,7 +336,6 @@ describe('HTTP transport entry point', () => {
     [{ PORT: 'abc' }, /PORT/],
     [{ TELGEA_TIMEOUT_MS: 'abc' }, /TELGEA_TIMEOUT_MS/],
     [{ TELGEA_DAILY_REQUEST_BUDGET: 'abc' }, /TELGEA_DAILY_REQUEST_BUDGET/],
-    [{ TELGEA_CACHE_TTL_MS: '1e3' }, /TELGEA_CACHE_TTL_MS/],
     [{ TELGEA_TRUST_FORWARDED_USER: 'true' }, /TELGEA_TRUST_FORWARDED_USER/],
     [{ TELGEA_BASE_URL: 'http://api.example.com' }, /https/],
   ])('refuses to start with %o', async (env, message) => {

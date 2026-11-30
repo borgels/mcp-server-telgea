@@ -32,8 +32,8 @@ import { SecretRedactor } from './upstream-http.js';
  * (TELGEA_API_KEY), not the address (TELGEA_BASE_URL: the gateway talks to
  * https://api.telgea.com only), not TELGEA_TIMEOUT_MS (30 seconds unless
  * `timeoutMs` is given), not TELGEA_ENABLE_WRITES or the other tier switches
- * (the host's policy decides), not the cache or the request budget, and not
- * TELGEA_AUDIT_LOG. Redirects are never followed.
+ * (the host's policy decides), not the request budget, and not
+ * TELGEA_AUDIT_LOG. Redirects are never followed, and no answer is stored.
  *
  * Instance policy (writes, disabled tools, audit) comes from the host when it
  * passes `policy`; without it the instance uses the default policy (no

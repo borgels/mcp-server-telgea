@@ -8,8 +8,6 @@ export interface TelgeaClientOptions {
   baseUrl?: string;
   fetchImpl?: typeof fetch;
   timeoutMs?: number;
-  /** GET responses are reused for this long (ms). 0 disables the cache. */
-  cacheTtlMs?: number;
   budget?: RequestBudget;
   /** Wait before the single retry of a 503 (ms). */
   retryDelayMs?: number;
@@ -33,23 +31,21 @@ const IDEMPOTENCY_KEY = /^[!-~]{1,255}$/;
 /** Error responses are read up to this many bytes. */
 const MAX_ERROR_BODY_BYTES = 64 * 1024;
 const MAX_TIMEOUT_MS = 10 * 60 * 1000;
-const MAX_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 
 /**
  * Client for the Telgea Open API (https://api.telgea.com/v1). Auth is one
  * organisation-scoped key in the x-api-key header. Each key allows 1000
  * requests per 24 hours across every endpoint, so the client counts its own
- * requests (RequestBudget) and briefly caches GETs.
+ * requests (RequestBudget). Answers are never stored: every call reads fresh
+ * from Telgea.
  */
 export class TelgeaClient {
   private readonly apiKey?: string;
   readonly baseUrl: string;
   private readonly fetchImpl: typeof fetch;
   private readonly timeoutMs: number;
-  private readonly cacheTtlMs: number;
   private readonly retryDelayMs: number;
   readonly budget: RequestBudget;
-  private readonly cache = new Map<string, { at: number; value: unknown }>();
 
   constructor(options: TelgeaClientOptions = {}) {
     this.apiKey = options.apiKey ?? process.env.TELGEA_API_KEY;
@@ -58,13 +54,8 @@ export class TelgeaClient {
     assertSafeBaseUrl(this.baseUrl);
     this.fetchImpl = options.fetchImpl ?? fetch;
     this.timeoutMs = options.timeoutMs ?? readEnvInteger('TELGEA_TIMEOUT_MS', 30_000, { max: MAX_TIMEOUT_MS });
-    this.cacheTtlMs =
-      options.cacheTtlMs ?? readEnvInteger('TELGEA_CACHE_TTL_MS', 60_000, { min: 0, max: MAX_CACHE_TTL_MS });
     if (!Number.isSafeInteger(this.timeoutMs) || this.timeoutMs < 1) {
       throw new ConfigError('timeoutMs must be a positive integer.');
-    }
-    if (!Number.isSafeInteger(this.cacheTtlMs) || this.cacheTtlMs < 0) {
-      throw new ConfigError('cacheTtlMs must be a non-negative integer.');
     }
     this.retryDelayMs = options.retryDelayMs ?? 1_000;
     this.budget = options.budget ?? RequestBudget.fromEnv();
@@ -98,23 +89,12 @@ export class TelgeaClient {
     return url.toString();
   }
 
-  clearCache(): void {
-    this.cache.clear();
-  }
-
   private async request<T>(method: HttpMethod, path: string, options: RequestOptions): Promise<T> {
     if (!this.apiKey) {
       throw new Error('Missing TELGEA_API_KEY. Set it in the MCP server environment.');
     }
 
     const url = this.buildUrl(path, options.query);
-
-    if (method === 'GET' && this.cacheTtlMs > 0) {
-      const hit = this.cache.get(url);
-      if (hit && Date.now() - hit.at < this.cacheTtlMs) {
-        return structuredClone(hit.value) as T;
-      }
-    }
 
     const headers: Record<string, string> = {
       Accept: 'application/json, application/problem+json',
@@ -127,8 +107,6 @@ export class TelgeaClient {
         throw new Error('Idempotency key must be 1-255 printable ASCII characters.');
       }
       headers['Idempotency-Key'] = key;
-      // Any change may invalidate what a cached read says.
-      this.cache.clear();
     }
 
     const init: RequestInit = { method, headers };
@@ -162,12 +140,7 @@ export class TelgeaClient {
       });
     }
 
-    const responseBody = await readResponseBody(response);
-    if (method === 'GET' && this.cacheTtlMs > 0) {
-      this.cache.set(url, { at: Date.now(), value: structuredClone(responseBody) });
-    }
-
-    return responseBody as T;
+    return (await readResponseBody(response)) as T;
   }
 
   private async fetchOnce(url: string, init: RequestInit): Promise<Response> {

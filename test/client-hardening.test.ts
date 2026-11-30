@@ -7,7 +7,7 @@ import { PACKAGE_VERSION } from '../src/version.js';
 const KEY = 'telgea-test-key-0123456789';
 
 function client(fetchImpl: typeof fetch): TelgeaClient {
-  return new TelgeaClient({ apiKey: KEY, fetchImpl, cacheTtlMs: 0, budget: new RequestBudget(100) });
+  return new TelgeaClient({ apiKey: KEY, fetchImpl, budget: new RequestBudget(100) });
 }
 
 const originalEnv = { ...process.env };

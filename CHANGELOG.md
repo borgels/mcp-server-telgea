@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.7.1
+
+- No answer from Telgea is stored anymore. The MCP server no longer reuses
+  GET answers for 60 seconds: every call reads fresh from Telgea, so two calls
+  in a row see the data as it is at each call. `TELGEA_CACHE_TTL_MS` is gone
+  and ignored when set. The gateway already kept no cache and is unchanged.
+- CI: every checkout runs with `persist-credentials: false`, so the job's token
+  is not left in the checked-out repository.
+
 ## 0.7.0
 
 - Gateway: four new tools, off by default like every change, for ordering and
