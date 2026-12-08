@@ -24,7 +24,7 @@ Uses `telgea_list_users`, `telgea_list_teams` and `telgea_list_user_plans`.
 Uses `telgea_get_usage_analytics`.
 
 **"Set a spending cap of 500 on roaming for the warehouse team."**
-> The warehouse team now has a cap of 500 on roaming. It can be removed again with the same request.
+> The warehouse team now has a cap of 500 on roaming. It can be removed again at any time.
 
 Uses `telgea_set_cost_threshold`.
 
@@ -92,7 +92,7 @@ Add `TELGEA_ENABLE_WRITES=true` to allow changes. All settings, the HTTP transpo
 
 - Every caller acts with the permissions of one organisation-scoped Telgea API key. Limit the key to what you enable, and put per-user access control in a gateway in front of the server.
 - The key is sent only to the Telgea API over HTTPS, and is redacted from errors, logs and results.
-- Text from Telgea is treated as data, not as instructions.
+- Text from Telgea can be written by anyone with access to it, so treat it as untrusted input.
 - Users, numbers and usage records contain personal data, which reaches the language model your client uses.
 
 The guarantees and the security model are in [docs/security.md](docs/security.md). Report vulnerabilities as described in [SECURITY.md](SECURITY.md).
