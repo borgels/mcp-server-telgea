@@ -1,4 +1,4 @@
-// The sink check (README, "Embedding"): nothing that leaves a gateway holds a piece of 6 characters of the API key.
+// The sink check (docs/embedding.md): nothing that leaves a gateway holds a piece of 6 characters of the API key.
 // Every output is checked in its final form; known counterexamples and keys spliced from real outputs.
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
