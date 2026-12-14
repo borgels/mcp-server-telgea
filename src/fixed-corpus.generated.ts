@@ -480,6 +480,8 @@ export const FIXED_CORPUS: readonly string[] = [
   "Telgea users.",
   "TelgeaAnswerError",
   "TelgeaHttpError",
+  "Telgea’s buckets per series; null when Telgea did not give the series.",
+  "Telgea’s highest, lowest and average interval per series; null when not given.",
   "Telgea’s subscription status.",
   "The Telgea API key has no permission for this. Retrying will not help.",
   "The Telgea answer exceeds the ",

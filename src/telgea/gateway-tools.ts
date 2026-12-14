@@ -5,6 +5,7 @@ import {
   analyticsOutputShape,
   MAX_PEOPLE,
   SORT_BY,
+  telgeaBuckets,
   usageByUser,
   usageByUserOutputShape,
   usageIntervals,
@@ -126,13 +127,6 @@ function plain(value: unknown): unknown {
   return value === null || ['string', 'number', 'boolean'].includes(typeof value) ? value : undefined;
 }
 
-/** An object of numbers only (a usage bucket keyed by region or by local/international). */
-function numbers(value: unknown): unknown {
-  const object = asObject(value);
-  if (!object) return undefined;
-  return Object.fromEntries(Object.entries(object).filter(([, entry]) => typeof entry === 'number'));
-}
-
 /** Only the named fields of `source`, each through its projection; fields that come out undefined are left out. */
 function pick(source: unknown, projection: Projection): Json {
   const object = asObject(source) ?? {};
@@ -218,12 +212,6 @@ const BEFORE_LINE: Projection = { ...LINE_ROW, activatedAt: plain };
 function ids(value: unknown): unknown {
   return Array.isArray(value) ? value.filter(entry => typeof entry === 'string') : undefined;
 }
-const BUCKET: Projection = { interval: plain, usage: numbers };
-const STATS: Projection = { highest: objectOf(BUCKET), lowest: objectOf(BUCKET), average: numbers };
-const ANALYTICS: Projection = {
-  usage: objectOf({ data: listOf(BUCKET), voice: listOf(BUCKET), sms: listOf(BUCKET) }),
-  metadata: objectOf({ data: objectOf(STATS), voice: objectOf(STATS), sms: objectOf(STATS) }),
-};
 const POOL: Projection = {
   poolId: plain,
   regionId: plain,
@@ -479,7 +467,7 @@ export const GATEWAY_TOOLS: readonly GatewayTool[] = [
         dataByRegion: read.dataByRegion,
         intervalCount: intervals.length,
         intervals,
-        ...pick(answer, ANALYTICS),
+        ...telgeaBuckets(answer, read.buckets),
       };
     },
   },

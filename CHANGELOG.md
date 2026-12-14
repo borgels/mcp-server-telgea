@@ -8,8 +8,9 @@
   redacted answer against it: one that fits comes as `structuredContent`, one
   that does not goes on as text only, without `structuredContent`, behind
   `OUTPUT_NOT_IN_FORM_NOTE`.
-- `get_usage_analytics` has a fixed form. Telgea's buckets are as before, and
-  the answer adds the `period`, the filters, `totals` over the whole window
+- `get_usage_analytics` has a fixed form. Telgea's buckets (`usage`,
+  `metadata`) are as before, except that every series and summary is now
+  there, `null` when Telgea left it out, and the answer adds the `period`, the filters, `totals` over the whole window
   (data in bytes, calls in seconds and SMS as a count, local and
   international), `dataByRegion`, one row per interval (`intervals`,
   `intervalCount`) and `complete`, false when Telgea left a series or a number
@@ -21,8 +22,10 @@
   calls, international calls or SMS. Every row holds every measure, with data
   per region; `totals` cover everyone read, `personCount`, `readCount` and
   `rowCount` say how many, and `complete` is false when not everyone could be
-  listed or read. Telgea's request limit (429) stops the requests not yet
-  sent. Never single calls or messages, and no prices.
+  listed or read (also when Telgea counts more subscriptions than it lists).
+  Telgea's request limit (429) stops the requests not yet sent; a refused key
+  or one without access to usage (401 or 403) stops at once and fails the
+  call. Never single calls or messages, and no prices.
 
 ## 0.7.1
 

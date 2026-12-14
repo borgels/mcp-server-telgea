@@ -125,6 +125,9 @@ describe('get_usage_analytics in a fixed form', () => {
     expect(validator('get_usage_analytics')(data)).toBe(true);
     expect(data.complete).toBe(false);
     expect(data.totals).toMatchObject({ dataBytes: 8_000, voiceSeconds: null, smsCount: null });
+    // What Telgea left out is there as null, not left out.
+    expect(data.usage).toEqual({ data: NOVEMBER.usage.data, voice: null, sms: null });
+    expect(data.metadata).toEqual({ data: null, voice: null, sms: null });
   });
 
   it('passes an answer that does not fit its form on as text only, without structuredContent', async () => {
@@ -241,6 +244,29 @@ describe('get_usage_by_user', () => {
       .map(url => Number(url.searchParams.get('userId')!.slice(-12)));
     expect(asked).toHaveLength(100);
     expect(asked.filter(n => n <= 20)).toEqual([]);
+  });
+
+  it('is not complete when Telgea counts more subscriptions than it listed, or lists one without a user', async () => {
+    const short = vi.fn<typeof fetch>(async url => {
+      const address = new URL(String(url));
+      if (address.pathname === '/v1/user-plans') {
+        return json({ page: 1, pageSize: 50, itemsCount: 7, items: [{ userId: uid(1), firstName: 'Person', lastName: '1', status: 'ACTIVE' }, { firstName: 'No', lastName: 'User' }] });
+      }
+      return json(usageOf(1));
+    });
+    const data = (await call(short, 'get_usage_by_user', { startDate: '2026-11-01', endDate: '2026-11-30' })).structuredContent as Record<string, unknown>;
+    expect(validator('get_usage_by_user')(data)).toBe(true);
+    expect(data).toMatchObject({ complete: false, personCount: 1, readCount: 1 });
+  });
+
+  it('stops at once and fails the call when Telgea refuses the key or the usage', async () => {
+    const people = Array.from({ length: 30 }, (_, i) => i + 1);
+    const fetchImpl = telgea(people, () => json({ title: 'forbidden' }, 403));
+    const result = await call(fetchImpl, 'get_usage_by_user', { startDate: '2026-11-01', endDate: '2026-11-30' });
+    expect(result.isError).toBe(true);
+    expect(result.structuredContent).toBeUndefined();
+    expect(result.failure).toEqual({ httpStatus: 403 });
+    expect(fetchImpl.mock.calls.filter(([url]) => String(url).includes('/v1/analytics')).length).toBeLessThanOrEqual(5);
   });
 
   it('refuses a window longer than a year before anything is sent', async () => {

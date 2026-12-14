@@ -24,6 +24,36 @@ function text(value: unknown): string | null {
   return typeof value === 'string' && value.trim() !== '' ? value.trim() : null;
 }
 
+/** The number fields of an object; anything else is dropped. */
+function onlyNumbers(object: Json): Record<string, number> {
+  return Object.fromEntries(Object.entries(object).filter((entry): entry is [string, number] => finite(entry[1]) !== undefined));
+}
+
+/** One bucket of Telgea's metadata (highest or lowest interval), or null when it is not one. */
+function metaBucket(value: unknown): { interval: string; usage: Record<string, number> } | null {
+  const bucket = asObject(value);
+  const usage = asObject(bucket?.usage);
+  return bucket && typeof bucket.interval === 'string' && usage ? { interval: bucket.interval, usage: onlyNumbers(usage) } : null;
+}
+
+/**
+ * Telgea's own buckets and metadata, in fixed form: every series and every summary is there, null when Telgea did
+ * not give it in the form of one; only numbers are kept in a bucket.
+ */
+export function telgeaBuckets(answer: unknown, buckets: ReturnType<typeof usageTotals>['buckets']) {
+  const metadata = asObject(asObject(answer)?.metadata);
+  const summary = (name: 'data' | 'voice' | 'sms') => {
+    const entry = asObject(metadata?.[name]);
+    if (!entry) return null;
+    const average = asObject(entry.average);
+    return { highest: metaBucket(entry.highest), lowest: metaBucket(entry.lowest), average: average ? onlyNumbers(average) : null };
+  };
+  return {
+    usage: { data: buckets.data, voice: buckets.voice, sms: buckets.sms },
+    metadata: { data: summary('data'), voice: summary('voice'), sms: summary('sms') },
+  };
+}
+
 /** One series of Telgea's analytics (data, voice or sms) as its buckets, or null when the answer did not hold it. */
 function series(answer: Json | undefined, name: 'data' | 'voice' | 'sms'): Array<{ interval: string; usage: Json }> | null {
   const list = asObject(answer?.usage)?.[name];
@@ -33,7 +63,7 @@ function series(answer: Json | undefined, name: 'data' | 'voice' | 'sms'): Array
     const bucket = asObject(entry);
     const usage = asObject(bucket?.usage);
     if (!bucket || typeof bucket.interval !== 'string' || !usage) return null;
-    out.push({ interval: bucket.interval, usage });
+    out.push({ interval: bucket.interval, usage: onlyNumbers(usage) });
   }
   return out;
 }
@@ -141,8 +171,8 @@ const totalsShape = {
 const period = z.object({ from: z.string().describe('YYYY-MM-DD, inclusive.'), to: z.string().describe('YYYY-MM-DD, inclusive.') }).strict();
 const region = z.object({ region: z.string(), bytes: z.number() }).strict();
 const numbers = z.record(z.string(), z.number());
-const bucket = z.object({ interval: z.string().optional(), usage: numbers.optional() }).strict();
-const stats = z.object({ highest: bucket.nullable().optional(), lowest: bucket.nullable().optional(), average: numbers.optional() }).strict();
+const bucket = z.object({ interval: z.string(), usage: numbers }).strict();
+const stats = z.object({ highest: bucket.nullable(), lowest: bucket.nullable(), average: numbers.nullable() }).strict();
 
 /** The fixed form of get_usage_analytics. `usage` and `metadata` are Telgea's own buckets, as before. */
 export const analyticsOutputShape = {
@@ -170,15 +200,13 @@ export const analyticsOutputShape = {
     )
     .describe('One row per interval, in Telgea’s order.'),
   usage: z
-    .object({ data: z.array(bucket).optional(), voice: z.array(bucket).optional(), sms: z.array(bucket).optional() })
+    .object({ data: z.array(bucket).nullable(), voice: z.array(bucket).nullable(), sms: z.array(bucket).nullable() })
     .strict()
-    .nullable()
-    .optional(),
+    .describe('Telgea’s buckets per series; null when Telgea did not give the series.'),
   metadata: z
-    .object({ data: stats.nullable().optional(), voice: stats.nullable().optional(), sms: stats.nullable().optional() })
+    .object({ data: stats.nullable(), voice: stats.nullable(), sms: stats.nullable() })
     .strict()
-    .nullable()
-    .optional(),
+    .describe('Telgea’s highest, lowest and average interval per series; null when not given.'),
 };
 
 export const SORT_BY = ['data', 'voice', 'internationalVoice', 'sms'] as const;
@@ -250,12 +278,24 @@ function person(entry: Json): Person | undefined {
   };
 }
 
+function count(answer: Json | undefined): number | undefined {
+  return finite(answer?.itemsCount);
+}
+
 /** Every subscription, up to MAX_PLAN_PAGES pages; `all` is false when Telgea counts more or a page could not be read. */
 async function listPeople(client: TelgeaGatewayClient, teamId: string | undefined): Promise<{ people: Person[]; all: boolean }> {
   const people: Person[] = [];
   const seen = new Set<string>();
+  let skipped = false;
   for (let page = 1; page <= MAX_PLAN_PAGES; page += 1) {
-    const answer = asObject(await client.get('/v1/user-plans', { orderBy: 'firstName', orderDirection: 'asc', page, pageSize: PLAN_PAGE_SIZE }));
+    let answer: Json | undefined;
+    try {
+      answer = asObject(await client.get('/v1/user-plans', { orderBy: 'firstName', orderDirection: 'asc', page, pageSize: PLAN_PAGE_SIZE }));
+    } catch (error) {
+      // The first page fails the call; a later page that cannot be read leaves the list not whole.
+      if (page === 1) throw error;
+      return { people, all: false };
+    }
     const items = answer?.items;
     if (!Array.isArray(items)) {
       if (page === 1) throw new Error('Telgea answered without the list of subscriptions.');
@@ -264,14 +304,18 @@ async function listPeople(client: TelgeaGatewayClient, teamId: string | undefine
     for (const item of items) {
       const entry = asObject(item);
       const found = entry ? person(entry) : undefined;
+      // A subscription Telgea lists without a user cannot be read: the answer is then not the whole.
+      if (!found) skipped = true;
       if (!found || seen.has(found.userId)) continue;
       if (teamId !== undefined && found.teamId !== teamId) continue;
       seen.add(found.userId);
       people.push(found);
     }
-    const count = finite(answer?.itemsCount);
+    const total = count(answer);
     const read = (page - 1) * PLAN_PAGE_SIZE + items.length;
-    if (items.length < PLAN_PAGE_SIZE || (count !== undefined && read >= count)) return { people, all: true };
+    if (total !== undefined && read >= total) return { people, all: !skipped };
+    // A short page ends the list; when Telgea counts more than were listed, the list is not the whole.
+    if (items.length < PLAN_PAGE_SIZE) return { people, all: !skipped && total === undefined };
   }
   return { people, all: false };
 }
@@ -300,6 +344,7 @@ export async function usageByUser(
   const toRead = ordered.slice(0, MAX_PEOPLE);
   let complete = listed.all && ordered.length <= MAX_PEOPLE;
   let stopped = false;
+  let refused: TelgeaAnswerError | undefined;
   const results: Array<{ person: Person; totals: UsageTotals; dataByRegion: Array<{ region: string; bytes: number }> | null } | undefined> = [];
 
   let next = 0;
@@ -321,10 +366,16 @@ export async function usageByUser(
         // The person is left out. Telgea's request limit, or no answer at all, stops the requests not yet sent.
         complete = false;
         if (!(error instanceof TelgeaAnswerError) || error.status === 429) stopped = true;
+        // A key Telgea refuses, or one without access to usage, fails for everyone: stop, and fail the call with it.
+        if (error instanceof TelgeaAnswerError && (error.status === 401 || error.status === 403)) {
+          stopped = true;
+          refused ??= error;
+        }
       }
     }
   };
   await Promise.all(Array.from({ length: Math.min(CONCURRENCY, toRead.length) }, worker));
+  if (refused) throw refused;
   if (stopped) complete = false;
 
   const read = results.filter((entry): entry is NonNullable<typeof entry> => entry !== undefined);
