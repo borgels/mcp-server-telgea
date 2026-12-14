@@ -66,6 +66,11 @@ export interface GatewayToolDefinition {
   riskLevel: GatewayRiskLevel;
   enabledByDefault: boolean;
   inputSchema: GatewayJsonObject;
+  /**
+   * The fixed form of the tool's answer, as JSON Schema with an object root, when the tool has one. A successful call
+   * then returns its data as `structuredContent` in this form; an answer that does not fit goes on as text only.
+   */
+  outputSchema?: GatewayJsonObject;
 }
 
 /**
@@ -109,6 +114,8 @@ export interface GatewayToolCatalogEntry {
   readonly riskLevel: GatewayRiskLevel;
   readonly enabledByDefault: boolean;
   readonly inputSchema: { readonly [key: string]: GatewayReadonlyJsonValue };
+  /** The fixed form of the tool's answer, when it has one (see GatewayToolDefinition.outputSchema). */
+  readonly outputSchema?: { readonly [key: string]: GatewayReadonlyJsonValue };
   /** Every Telgea request the tool may make. Empty for a tool that does not call Telgea. */
   readonly upstream: readonly GatewayUpstreamOperation[];
   /**
@@ -139,9 +146,9 @@ export interface TelgeaGatewayOptions {
  * Ajv reject unknown formats in strict mode, and zod checks the values when
  * the call runs.
  */
-function toJsonSchema(schema: z.ZodType): GatewayJsonObject {
+function toJsonSchema(schema: z.ZodType, io: 'input' | 'output' = 'input'): GatewayJsonObject {
   const { $schema: _ignored, ...json } = z.toJSONSchema(schema, {
-    io: 'input',
+    io,
     override: ctx => {
       delete (ctx.jsonSchema as Record<string, unknown>).format;
       delete (ctx.jsonSchema as Record<string, unknown>).pattern;
@@ -164,6 +171,10 @@ function deepFreeze<T>(value: T): T {
 const SCHEMAS: ReadonlyMap<string, z.ZodType> = new Map(
   GATEWAY_TOOLS.map(tool => [`${TOOL_PREFIX}${tool.name}`, z.strictObject(tool.input)]),
 );
+/** Strict output schemas of the tools that have a fixed form. */
+const OUTPUTS: ReadonlyMap<string, z.ZodType> = new Map(
+  GATEWAY_TOOLS.flatMap(tool => (tool.output ? [[`${TOOL_PREFIX}${tool.name}`, z.strictObject(tool.output)] as const] : [])),
+);
 const BY_NAME: ReadonlyMap<string, GatewayTool> = new Map(GATEWAY_TOOLS.map(tool => [`${TOOL_PREFIX}${tool.name}`, tool]));
 const GATEWAY_TOOL_NAMES: readonly string[] = [...BY_NAME.keys()];
 
@@ -175,6 +186,7 @@ function definition(tool: GatewayTool): GatewayToolDefinition {
     riskLevel: tool.riskLevel,
     enabledByDefault: tool.riskLevel === 'read',
     inputSchema: toJsonSchema(SCHEMAS.get(`${TOOL_PREFIX}${tool.name}`)!),
+    ...(OUTPUTS.has(`${TOOL_PREFIX}${tool.name}`) ? { outputSchema: toJsonSchema(OUTPUTS.get(`${TOOL_PREFIX}${tool.name}`)!, 'output') } : {}),
   };
 }
 
@@ -332,7 +344,11 @@ function buildTelgeaGateway(options: TelgeaGatewayOptions, apiKey: string, redac
       }
       await writeGatewayAuditEvent({ tool: name, action: 'finish', target, status: 'ok' });
       // Twice: the second pass, the last step, also covers what the first inserted (the depth placeholder).
-      return jsonResult(tool.summary, redactDeep(redactDeep(data, redactor), redactor));
+      const final = redactDeep(redactDeep(data, redactor), redactor);
+      // A tool with a fixed form gives structuredContent only when the final data fits it; otherwise text only.
+      const form = OUTPUTS.get(name);
+      if (form && !form.safeParse(final).success) return textOnlyResult(tool.summary, final);
+      return jsonResult(tool.summary, final);
     } catch (error) {
       return errorResult(redactText(error instanceof Error ? error.message : String(error), redactor), failureMetadata(error));
     }
@@ -386,6 +402,15 @@ function jsonResult(text: string, structuredContent: unknown): GatewayToolResult
     content: [{ type: 'text', text: `${text}\n\n${JSON.stringify(data)}` }],
     structuredContent: data,
   };
+}
+
+/** In front of an answer that did not fit the tool's fixed form: the call went through, the data is below as text. */
+export const OUTPUT_NOT_IN_FORM_NOTE =
+  "The call succeeded, but the answer did not match the tool's declared output form, so it is given as text only below. Do not repeat the call.";
+
+/** A successful answer that did not fit its fixed form: the same text, behind the note, and no structuredContent. */
+function textOnlyResult(text: string, data: unknown): GatewayToolResult {
+  return { content: [{ type: 'text', text: `${text}\n\n${OUTPUT_NOT_IN_FORM_NOTE}\n\n${JSON.stringify(data ?? null)}` }] };
 }
 
 function errorResult(text: string, failure?: GatewayFailure): GatewayToolResult {

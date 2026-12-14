@@ -105,6 +105,9 @@ function telgea() {
       return jsonResponse({ ...PLAN, userId: NEW_USER_ID, status: 'INACTIVE', localNumber: null, localNumbers: [], localNumberCount: 0 });
     }
     if (path.startsWith('/v1/user-plans/')) return jsonResponse(PLAN);
+    if (path === '/v1/user-plans' && method === 'GET') {
+      return jsonResponse({ page: 1, pageSize: 50, itemsCount: 1, items: [{ id: 'p', userId: USER_ID, firstName: 'Jane', lastName: 'Doe', status: 'ACTIVE', sim: SIM }] });
+    }
     if (path === `/v1/numbers/${LINE_ID}`) return jsonResponse(LINE);
     if (path === '/v1/numbers') return jsonResponse({ page: 1, pageSize: 50, itemsCount: 1, items: [LINE] });
     if (path === '/v1/analytics') {
@@ -160,6 +163,7 @@ const MINIMAL_INPUT: Record<string, GatewayJsonObject> = {
   list_lines: {},
   get_line: { numberId: LINE_ID },
   get_usage_analytics: { startDate: '2026-11-01', endDate: '2026-11-20', interval: 'month' },
+  get_usage_by_user: { startDate: '2026-11-01', endDate: '2026-11-30' },
   list_data_pools: {},
   list_data_pool_members: { poolId: POOL_ID },
   list_rates: { market: 'dk', type: 'INTL_VOICE' },
@@ -210,6 +214,7 @@ describe('Telgea gateway surface', () => {
       ['list_lines', 'read', true, false],
       ['get_line', 'read', true, false],
       ['get_usage_analytics', 'read', true, false],
+      ['get_usage_by_user', 'read', true, false],
       ['list_data_pools', 'read', true, false],
       ['list_data_pool_members', 'read', true, false],
       ['list_rates', 'read', true, false],
