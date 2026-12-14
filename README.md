@@ -21,7 +21,7 @@ Uses `telgea_list_users`, `telgea_list_teams` and `telgea_list_user_plans`.
 **"Which lines used the most data abroad last month?"**
 > 3 stand out: Peter Holm (9.2 GB in Germany), Ane Kirk (4.1 GB in Sweden) and Jon Berg (2.8 GB in the UK).
 
-Uses `telgea_get_usage_analytics`.
+Uses `telgea_get_usage_analytics` (in the embedded gateway also `get_usage_by_user`, which ranks people by usage in one call).
 
 **"Set a spending cap of 500 on roaming for the warehouse team."**
 > The warehouse team now has a cap of 500 on roaming. It can be removed again at any time.

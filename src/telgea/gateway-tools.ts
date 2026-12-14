@@ -1,6 +1,17 @@
 import { z } from 'zod/v4';
 import { TelgeaAnswerError } from '../errors.js';
 import type { GatewayQueryValue, TelgeaGatewayClient } from './gateway-client.js';
+import {
+  analyticsOutputShape,
+  MAX_PEOPLE,
+  SORT_BY,
+  telgeaBuckets,
+  usageByUser,
+  usageByUserOutputShape,
+  usageIntervals,
+  usageTotals,
+  type SortBy,
+} from './usage-summary.js';
 
 /**
  * The tools of the embedded gateway (src/gateway.ts): narrow inputs, and
@@ -48,6 +59,11 @@ export interface GatewayTool {
   upstream: readonly GatewayUpstream[];
   broad?: boolean;
   input: z.ZodRawShape;
+  /**
+   * The fixed form of a successful answer (MCP outputSchema), when the tool has one. It is listed in the catalog, and
+   * an answer that does not fit it goes on as text only, without structuredContent (src/gateway.ts).
+   */
+  output?: z.ZodRawShape;
   run(client: TelgeaGatewayClient, input: Record<string, unknown>, offered: readonly GatewayTool[]): Promise<unknown>;
 }
 
@@ -109,13 +125,6 @@ function asObject(value: unknown): Json | undefined {
 /** A string, number, boolean or null as it is; anything else is dropped. */
 function plain(value: unknown): unknown {
   return value === null || ['string', 'number', 'boolean'].includes(typeof value) ? value : undefined;
-}
-
-/** An object of numbers only (a usage bucket keyed by region or by local/international). */
-function numbers(value: unknown): unknown {
-  const object = asObject(value);
-  if (!object) return undefined;
-  return Object.fromEntries(Object.entries(object).filter(([, entry]) => typeof entry === 'number'));
 }
 
 /** Only the named fields of `source`, each through its projection; fields that come out undefined are left out. */
@@ -203,12 +212,6 @@ const BEFORE_LINE: Projection = { ...LINE_ROW, activatedAt: plain };
 function ids(value: unknown): unknown {
   return Array.isArray(value) ? value.filter(entry => typeof entry === 'string') : undefined;
 }
-const BUCKET: Projection = { interval: plain, usage: numbers };
-const STATS: Projection = { highest: plain, lowest: plain, average: plain };
-const ANALYTICS: Projection = {
-  usage: objectOf({ data: listOf(BUCKET), voice: listOf(BUCKET), sms: listOf(BUCKET) }),
-  metadata: objectOf({ data: objectOf(STATS), voice: objectOf(STATS), sms: objectOf(STATS) }),
-};
 const POOL: Projection = {
   poolId: plain,
   regionId: plain,
@@ -431,10 +434,11 @@ export const GATEWAY_TOOLS: readonly GatewayTool[] = [
     name: 'get_usage_analytics',
     title: 'Get Telgea usage',
     description:
-      'Usage summed per day or month: data in bytes per region, calls in seconds and SMS as a count, local and international, with highest, lowest and average. For the organisation, one user or one number. Never single calls or messages.',
+      'Usage summed per day or month: data in bytes per region, calls in seconds and SMS as a count, local and international, with highest, lowest and average, and totals over the whole window. For the organisation, one user or one number. Never single calls or messages. To rank people by usage, use get_usage_by_user.',
     riskLevel: 'read',
     summary: 'Telgea usage.',
     upstream: [get('/v1/analytics')],
+    output: analyticsOutputShape,
     input: {
       startDate: isoDate,
       endDate: isoDate,
@@ -446,13 +450,51 @@ export const GATEWAY_TOOLS: readonly GatewayTool[] = [
     },
     async run(client, input) {
       assertWindow(String(input.startDate), String(input.endDate));
-      return pick(
-        await client.get(
-          '/v1/analytics',
-          query(input, ['startDate', 'endDate', 'interval', 'userId', 'msisdn', 'countryIsoCode', 'orderBy']),
-        ),
-        ANALYTICS,
+      const answer = await client.get(
+        '/v1/analytics',
+        query(input, ['startDate', 'endDate', 'interval', 'userId', 'msisdn', 'countryIsoCode', 'orderBy']),
       );
+      const read = usageTotals(answer);
+      const intervals = usageIntervals(read.buckets);
+      return {
+        period: { from: input.startDate, to: input.endDate },
+        interval: input.interval,
+        userId: input.userId ?? null,
+        msisdn: input.msisdn ?? null,
+        countryIsoCode: input.countryIsoCode ?? null,
+        complete: read.complete,
+        totals: read.totals,
+        dataByRegion: read.dataByRegion,
+        intervalCount: intervals.length,
+        intervals,
+        ...telgeaBuckets(answer, read.buckets),
+      };
+    },
+  },
+  {
+    name: 'get_usage_by_user',
+    title: 'Rank Telgea usage by person',
+    description: `Who used the most in a period: every person with a subscription, ranked by data (default), calls, international calls or SMS, with each one's data per region, calls and SMS, and totals over everyone read. Every measure is in every row, so sortBy only sets the order: do not call again to sort differently. Reads the subscriptions, then Telgea's monthly usage totals once per person (at most ${MAX_PEOPLE} people per call, one request each, against the key's daily limit of 1000); complete is false when not everyone could be read. Never single calls or messages, and no prices: Telgea's API has no subscription price.`,
+    riskLevel: 'read',
+    summary: 'Telgea usage per person.',
+    upstream: [get('/v1/user-plans'), get('/v1/analytics')],
+    output: usageByUserOutputShape,
+    input: {
+      startDate: isoDate,
+      endDate: isoDate,
+      sortBy: z.enum(SORT_BY).default('data').describe('What to rank by. Every measure is returned either way.'),
+      limit: z.number().int().min(1).max(MAX_PEOPLE).default(10).describe('Rows to return, the highest first; the totals cover everyone read.'),
+      teamId: uuid.optional().describe('Only the people of this team.'),
+    },
+    async run(client, input) {
+      assertWindow(String(input.startDate), String(input.endDate));
+      return usageByUser(client, {
+        startDate: String(input.startDate),
+        endDate: String(input.endDate),
+        sortBy: input.sortBy as SortBy,
+        limit: Number(input.limit),
+        ...(typeof input.teamId === 'string' ? { teamId: input.teamId } : {}),
+      });
     },
   },
   {

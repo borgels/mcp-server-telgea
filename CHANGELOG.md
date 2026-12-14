@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.8.0
+
+- Gateway: answers in a fixed form. A tool can now declare the form of its
+  answer, and the catalog and `telgeaGatewayTools` carry it as
+  `outputSchema` (JSON Schema, object root). The gateway checks the final,
+  redacted answer against it: one that fits comes as `structuredContent`, one
+  that does not goes on as text only, without `structuredContent`, behind
+  `OUTPUT_NOT_IN_FORM_NOTE`.
+- `get_usage_analytics` has a fixed form. Telgea's buckets (`usage`,
+  `metadata`) are as before, except that every series and summary is now
+  there, `null` when Telgea left it out, and the answer adds the `period`, the filters, `totals` over the whole window
+  (data in bytes, calls in seconds and SMS as a count, local and
+  international), `dataByRegion`, one row per interval (`intervals`,
+  `intervalCount`) and `complete`, false when Telgea left a series or a number
+  out (that total is then `null`). The highest and lowest interval in
+  `metadata`, which were dropped before, are now passed on.
+- New read tool `get_usage_by_user`: who used the most in a period. It reads
+  the subscriptions, then Telgea's monthly usage totals once per person (at
+  most 100 people per call, five at a time), and ranks them by data (default),
+  calls, international calls or SMS. Every row holds every measure, with data
+  per region; `totals` cover everyone read, `personCount`, `readCount` and
+  `rowCount` say how many, and `complete` is false when not everyone could be
+  listed or read (also when Telgea counts more subscriptions than it lists).
+  Telgea's request limit (429) stops the requests not yet sent; a refused key
+  or one without access to usage (401 or 403) stops at once and fails the
+  call, and so does any failure when nobody could be read. Never single calls or messages, and no prices.
+
 ## 0.7.1
 
 - No answer from Telgea is stored anymore. The MCP server no longer reuses
