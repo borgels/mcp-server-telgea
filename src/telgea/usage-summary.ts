@@ -346,6 +346,7 @@ export async function usageByUser(
   let complete = listed.all && ordered.length <= MAX_PEOPLE;
   let stopped = false;
   let refused: TelgeaAnswerError | undefined;
+  let firstError: unknown;
   const results: Array<{ person: Person; totals: UsageTotals; dataByRegion: Array<{ region: string; bytes: number }> | null } | undefined> = [];
 
   let next = 0;
@@ -366,6 +367,7 @@ export async function usageByUser(
       } catch (error) {
         // The person is left out. Telgea's request limit, or no answer at all, stops the requests not yet sent.
         complete = false;
+        firstError ??= error;
         if (!(error instanceof TelgeaAnswerError) || error.status === 429) stopped = true;
         // A key Telgea refuses, or one without access to usage, fails for everyone: stop, and fail the call with it.
         if (error instanceof TelgeaAnswerError && (error.status === 401 || error.status === 403)) {
@@ -380,6 +382,8 @@ export async function usageByUser(
   if (stopped) complete = false;
 
   const read = results.filter((entry): entry is NonNullable<typeof entry> => entry !== undefined);
+  // Nobody could be read: zero would look like no usage, so the call fails with the first error.
+  if (firstError !== undefined && read.length === 0) throw firstError;
   const totals = {} as UsageTotals;
   for (const field of Object.keys(totalsShape) as Array<keyof UsageTotals>) {
     // Null when any person read lacks the number, since the sum would not be the whole.

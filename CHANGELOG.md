@@ -25,7 +25,7 @@
   listed or read (also when Telgea counts more subscriptions than it lists).
   Telgea's request limit (429) stops the requests not yet sent; a refused key
   or one without access to usage (401 or 403) stops at once and fails the
-  call. Never single calls or messages, and no prices.
+  call, and so does any failure when nobody could be read. Never single calls or messages, and no prices.
 
 ## 0.7.1
 

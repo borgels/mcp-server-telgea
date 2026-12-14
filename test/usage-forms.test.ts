@@ -231,6 +231,15 @@ describe('get_usage_by_user', () => {
     expect(fetchImpl.mock.calls.filter(([url]) => String(url).includes('/v1/analytics')).length).toBeLessThan(10);
   });
 
+  it('fails the call with the request limit when nobody could be read', async () => {
+    const result = await call(telgea([1, 2, 3], () => json({ title: 'slow down' }, 429)), 'get_usage_by_user', {
+      startDate: '2026-11-01',
+      endDate: '2026-11-30',
+    });
+    expect(result.isError).toBe(true);
+    expect(result.failure).toEqual({ httpStatus: 429 });
+  });
+
   it('reads at most 100 people, those with a subscription in service first, and then says it is not complete', async () => {
     const people = Array.from({ length: 120 }, (_, i) => i + 1);
     const fetchImpl = telgea(people, n => json(usageOf(n % 10)), n => (n <= 20 ? 'INACTIVE' : 'ACTIVE'));
