@@ -269,6 +269,30 @@ describe('get_usage_by_user', () => {
     expect(fetchImpl.mock.calls.filter(([url]) => String(url).includes('/v1/analytics')).length).toBeLessThanOrEqual(5);
   });
 
+  it('fails the call, sending no usage request, when a later page of subscriptions is refused or throttled', async () => {
+    for (const status of [401, 403, 429]) {
+      const people = Array.from({ length: 80 }, (_, i) => i + 1);
+      const inner = telgea(people);
+      const fetchImpl = vi.fn<typeof fetch>(async (url, init) =>
+        new URL(String(url)).searchParams.get('page') === '2' ? json({ title: 'no' }, status) : inner(url, init),
+      );
+      const result = await call(fetchImpl, 'get_usage_by_user', { startDate: '2026-11-01', endDate: '2026-11-30' });
+      expect(result.isError, String(status)).toBe(true);
+      expect(result.failure).toEqual({ httpStatus: status });
+      expect(fetchImpl.mock.calls.filter(([url]) => String(url).includes('/v1/analytics'))).toHaveLength(0);
+    }
+  });
+
+  it('is not complete, but still answers, when a later page of subscriptions fails otherwise', async () => {
+    const people = Array.from({ length: 80 }, (_, i) => i + 1);
+    const inner = telgea(people);
+    const fetchImpl = vi.fn<typeof fetch>(async (url, init) =>
+      new URL(String(url)).searchParams.get('page') === '2' ? json({ title: 'down' }, 503) : inner(url, init),
+    );
+    const data = (await call(fetchImpl, 'get_usage_by_user', { startDate: '2026-11-01', endDate: '2026-11-30' })).structuredContent as Record<string, unknown>;
+    expect(data).toMatchObject({ complete: false, personCount: 50, readCount: 50 });
+  });
+
   it('refuses a window longer than a year before anything is sent', async () => {
     const fetchImpl = telgea([1]);
     const result = await call(fetchImpl, 'get_usage_by_user', { startDate: '2025-01-01', endDate: '2026-11-30' });

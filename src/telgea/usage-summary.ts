@@ -292,8 +292,9 @@ async function listPeople(client: TelgeaGatewayClient, teamId: string | undefine
     try {
       answer = asObject(await client.get('/v1/user-plans', { orderBy: 'firstName', orderDirection: 'asc', page, pageSize: PLAN_PAGE_SIZE }));
     } catch (error) {
-      // The first page fails the call; a later page that cannot be read leaves the list not whole.
-      if (page === 1) throw error;
+      // The first page fails the call, and so does a refused key or Telgea's request limit on any page: the usage
+      // requests would meet it too. Any other later page that cannot be read leaves the list not whole.
+      if (page === 1 || (error instanceof TelgeaAnswerError && [401, 403, 429].includes(error.status))) throw error;
       return { people, all: false };
     }
     const items = answer?.items;
